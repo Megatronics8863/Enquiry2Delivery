@@ -30,7 +30,7 @@ function getPool() {
     connectionString: url,
     // Supabase needs SSL; its certificate chain is not in Node's default list, so we don't pin it.
     ssl: local ? false : { rejectUnauthorized: false },
-    max: 5,                          // Supabase free plan: keep connections low
+    max: 8,                          // a few connections so page loads can run their queries side by side
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 15000
   });
@@ -69,11 +69,8 @@ async function withTx(fn, write) {
     return { success: false, error: friendly(e) };
   }
   try {
-    await client.query('BEGIN');
-    if (write) {
-      await client.query("SET LOCAL lock_timeout = '20s'");
-      await client.query('SELECT pg_advisory_xact_lock(7316002)');
-    }
+    // one network trip: start + wait for our turn (saves run one at a time)
+    await client.query(write ? "BEGIN; SET LOCAL lock_timeout = '20s'; SELECT pg_advisory_xact_lock(7316002)" : 'BEGIN');
     const res = await fn(client);
     if (res && res.success === false) await client.query('ROLLBACK');
     else await client.query('COMMIT');
@@ -87,9 +84,22 @@ async function withTx(fn, write) {
   }
 }
 
+/**
+ * Read-only work: no transaction, so independent queries can run side by side
+ * (Promise.all) on several connections. Errors come back as {success:false}.
+ */
+async function withRead(fn) {
+  try {
+    return await fn(getPool());
+  } catch (e) {
+    console.error('[db] read failed:', e.message);
+    return { success: false, error: friendly(e) };
+  }
+}
+
 /** Simple one-off query outside a transaction (used for logging / health). */
 async function query(sql, params) {
   return getPool().query(sql, params);
 }
 
-module.exports = { getPool, migrate, withTx, query, friendly };
+module.exports = { getPool, migrate, withTx, withRead, query, friendly };
