@@ -41,13 +41,13 @@ function openEnquiryForm(enqNo,data){
   if(enqNo&&!data){ api('getEnquiry',[enqNo],function(r){ openEnquiryForm(enqNo,{e:r.enq,items:r.items}); },null,true); return; }
   var e=(data&&data.e)||{}, L=B.lists, staff=staffNames(), mine=me();
   openModal('<div class="mh"><h2>'+(enqNo?'✏️ Edit Enquiry '+esc(enqNo):'📋 New Enquiry')+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-    '<div>'+
+    '<div class="enqTop"><div class="enqLeft">'+
     '<div class="sec">A. Customer Details</div><div class="fg">'+
       '<div class="f"><label>Customer Name <span class="req">*</span></label><input id="eName" maxlength="120" value="'+esc(e.customer||'')+'"></div>'+
       '<div class="f"><label>Phone Number <span class="req">*</span></label><input id="ePhone" maxlength="20" inputmode="tel" value="'+esc(e.phone||'')+'"></div>'+
       '<div class="f"><label>Place</label><input id="ePlace" maxlength="120" value="'+esc(e.place||'')+'"></div>'+
       '<div class="f"><label>Sales Platform <span class="req">*</span></label><select id="ePlat">'+opts(L.platforms,e.platform,'— Select —')+'</select></div></div>'+
-    '<div id="custHist" style="display:none"></div>'+
+    '</div><div id="custHist" class="enqRight" style="display:none"></div></div>'+
     '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Total (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div><div id="itGrand" class="r" style="margin-top:6px"></div>'+
       '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button>'+
     '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
@@ -56,7 +56,7 @@ function openEnquiryForm(enqNo,data){
       '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':(staff.indexOf('Subiya')>=0?'Subiya':mine)),'— Select —')+'</select></div>'+
       '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
     '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="eSave">'+(enqNo?'Save Changes':'Save Enquiry')+'</button></div>'+
-    '</div>','');
+    '','xl');
   ((data&&data.items)||[{product:'',qty:1,amount:''}]).forEach(addItem);
   if(!enqNo) $('ePhone').addEventListener('blur',function(){ custHistory(this.value); });
   $('eSave').onclick=function(){
@@ -77,9 +77,25 @@ function custHistory(phone){
   api('customerHistory',[d],function(r){
     var box=$('custHist'); if(!box) return;
     if(!r.rows.length){ box.style.display='none'; return; }
-    box.style.display=''; box.innerHTML='<div class="hist"><b>🔁 Returning customer — '+r.rows.length+' earlier enquir'+(r.rows.length>1?'ies':'y')+'</b><div class="tw" style="margin-top:6px"><table><tr><th>Enq#</th><th>Date</th><th>Items</th><th>Status</th><th>₹</th></tr>'+
-      r.rows.map(function(x){ return '<tr><td>'+esc(x.enqNo)+'</td><td>'+esc(x.date)+'</td><td class="small">'+esc(x.items)+'</td><td>'+esc(x.status)+'</td><td>'+fmt(x.total)+'</td></tr>'; }).join('')+'</table></div></div>';
+    box.style.display=''; box.innerHTML='<div class="hist" style="margin-top:0"><b>🔁 Returning customer — '+r.rows.length+' earlier enquir'+(r.rows.length>1?'ies':'y')+'</b>'+
+      '<div class="tw" style="margin-top:6px;max-height:330px"><table><tr><th>Enq#</th><th>Date</th><th>Products / description</th><th>Status</th><th class="r">₹</th></tr>'+
+      r.rows.map(function(x){
+        var lines=String(x.items||'').split(', ').filter(Boolean);
+        var desc=lines.length?lines.map(function(l){ return '<div>• '+esc(l)+'</div>'; }).join(''):'<div class="muted">'+esc(x.notes||'(no products)')+'</div>';
+        return '<tr style="vertical-align:top"><td><a class="lnk" onclick="openEnqSide('+jsq(x.enqNo)+')">'+esc(x.enqNo)+'</a>'+(x.staff?'<div class="small muted">'+esc(x.staff)+'</div>':'')+'</td>'+
+          '<td class="nowrap">'+esc(x.date)+'</td><td class="small">'+desc+'</td><td>'+esc(x.status)+'</td><td class="r">'+fmt(x.total)+'</td></tr>'; }).join('')+'</table></div></div>';
     if(!$('eName').value) $('eName').value=r.rows[0].customer;
+  },null,true);
+}
+/** Earlier enquiry opened from the returning-customer box: shown in a small window so the new form stays open. */
+function openEnqSide(no){
+  api('getEnquiry',[no],function(r){ var e=r.enq;
+    openSmall('<div class="mh"><h2>'+esc(e.enqNo)+' — '+esc(e.status)+'</h2><button class="x" onclick="closeSmall()">✕</button></div>'+
+      '<p class="small">'+esc(e.date)+' · '+esc(e.staff)+' · '+esc(e.platform)+'</p>'+
+      (r.items.length?'<div class="tw"><table><tr><th>Product</th><th>Qty</th><th class="r">₹</th></tr>'+r.items.map(function(i){ return '<tr><td>'+esc(i.product)+'</td><td>'+fmt(i.qty)+'</td><td class="r">'+fmt(i.amount)+'</td></tr>'; }).join('')+'</table></div>':'')+
+      (e.notes?'<div class="alert info" style="margin-top:8px;white-space:pre-line">'+esc(e.notes)+'</div>':'')+
+      (r.followups.length?'<div class="sec">Follow-ups</div>'+r.followups.slice(-5).map(function(f){ return '<div class="small">'+esc(f.at)+' — '+esc(f.notes)+'</div>'; }).join(''):'')+
+      '<div class="acts"><button class="btn l" onclick="closeSmall()">Close</button></div>');
   },null,true);
 }
 function afterNewEnquiry(no,p){
