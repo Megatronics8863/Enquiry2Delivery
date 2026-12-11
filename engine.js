@@ -73,7 +73,7 @@ const trigSet = (flow) => (flow === 'REG' || flow === 'PKG' ? TRIGGERS.ORDER : T
 /** Ready-made steps used the very first time (all editable in Setup). */
 const DEFAULT_STEPS = {
   ENQ: [
-    ['Send quotation to customer', 'Subiya', 4, 'Hours', 'Make the quotation (Quote button), save it and send the PDF on WhatsApp.', 'QUOTE'],
+    ['Send quotation to customer', 'Office Subiya', 4, 'Hours', 'Make the quotation (Quote button), save it and send the PDF on WhatsApp.', 'QUOTE'],
     ['Follow-up 1', 'Santosh', 1, 'Days', 'Call the customer, answer questions, save the Follow Up with remarks.', 'FOLLOWUP'],
     ['Follow-up 2', 'Santosh', 2, 'Days', 'Call again / invite for demo, save the Follow Up.', 'FOLLOWUP'],
     ['Close: Order or Lost', 'Santosh', 1, 'Days', 'Press Order (Regular / Package) or set Status = Lost Customer with reason.', 'CLOSE']
@@ -98,7 +98,7 @@ const DEFAULT_STEPS = {
     ['Balance collected', 'Sanjana', 1, 'Days', 'Collect the balance and save the payment in Accounts.', 'BALANCE_ZERO']
   ],
   CALL: [
-    ['Call back the customer (missed call)', 'Subiya', 1, 'Hours', 'Call the customer back from the office phone (Nodzo records it). The step closes by itself when the call connects.', 'CALLBACK']
+    ['Call back the customer (missed call)', 'Office Subiya', 1, 'Hours', 'Call the customer back from the office phone (Nodzo records it). The step closes by itself when the call connects.', 'CALLBACK']
   ],
   CRM: [
     ['After-delivery follow-up call', 'Sheetal', 3, 'Days', 'Call the customer, ask about the product, save Follow Up with rating.', 'CRM_FOLLOWUP']
