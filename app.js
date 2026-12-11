@@ -25,6 +25,7 @@ const { withTx, withRead } = require('./db');
 const L = require('./lib');
 const E = require('./engine');
 const IMS = require('./ims');
+const IMP = require('./import');
 const CALLS = require('./calls');
 const { txt, num, fail } = L;
 
@@ -1110,6 +1111,37 @@ function refreshCalls(ctx, user) {
   return Promise.race([job, later]);
 }
 
+/** Import old data: save the old sheet link (+ optional link of each tab). Admin PIN. */
+function saveImportLinks(ctx, pin, s, user) {
+  return saveSetup(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    s = (s && typeof s === 'object') ? s : {};
+    const keys = { url: 'imp_url', enq: 'imp_enq_url', quotes: 'imp_quotes_url', reg: 'imp_reg_url', pkg: 'imp_pkg_url', sales: 'imp_sales_url' };
+    for (const k of Object.keys(keys)) {
+      const v = txt(s[k], 500);
+      if (v && !/\/spreadsheets\/d\/[a-zA-Z0-9_-]{20,}/.test(v)) return fail('Not a Google Sheet link: ' + v.slice(0, 60));
+      if (k === 'url' && !v) return fail('Paste the old sheet link.');
+      await L.setSetting(db, keys[k], v, user);
+    }
+    await L.log(db, ctx, 'SETUP_IMPORT_LINK', 'old sheet link saved', user);
+    return { success: true, message: 'Old sheet link saved. Press "Preview" to check before importing.' };
+  });
+}
+/** Preview: read the old sheet and count — nothing is saved. Admin PIN. */
+function importPreview(ctx, pin) {
+  return withRead(async (db) => L.checkPin(db, pin, ctx)).then((c) => (c.success ? IMP.preview() : c));
+}
+/** Import: runs in batches; answers within 25 s, the rest continues in the background (see "Last import"). Admin PIN. */
+function importRun(ctx, pin, user) {
+  return withRead(async (db) => L.checkPin(db, pin, ctx)).then((c) => {
+    if (!c.success) return c;
+    const job = IMP.runImport(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; }, (e) => ({ success: false, error: String(e && e.message || e) }));
+    const later = new Promise((res) => setTimeout(() => res({ success: true, background: true,
+      message: 'Import is running in the background — press "↻ Check progress" in a minute.' }), 25000));
+    return Promise.race([job, later]);
+  });
+}
+
 /** Quotation templates Google Sheet (link + column letters). */
 function saveTplSheet(ctx, pin, s, user) {
   return saveSetup(async (db) => {
@@ -1205,6 +1237,7 @@ const API = {
   setAdminPin, checkPinOnly, saveStaff, saveSettings, saveHolidays, saveSteps, saveTemplates, saveIms, saveProducts,
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
   saveNodzo, refreshCalls: (ctx, user) => refreshCalls(ctx, user),
+  saveImportLinks, importPreview, importRun,
   refreshData: () => { bump(); return Promise.resolve({ success: true }); }
 };
 
