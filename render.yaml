@@ -1,0 +1,19 @@
+# Optional Render "Blueprint" (New → Blueprint). You can also create the Web Service by hand (README Step 3).
+services:
+  - type: web
+    name: megatronics-app
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_PASSCODE
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: APP_URL
+        sync: false
