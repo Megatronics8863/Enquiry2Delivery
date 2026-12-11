@@ -172,4 +172,4 @@ async function syncIms(ctx, user, fetchFn) {
   }
 }
 
-module.exports = { csvUrl, colIndex, parseCsv, readProducts, syncIms, readTemplates, syncTemplates };
+module.exports = { csvUrl, colIndex, parseCsv, fetchSheet, readProducts, syncIms, readTemplates, syncTemplates };
