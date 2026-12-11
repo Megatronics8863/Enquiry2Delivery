@@ -26,6 +26,7 @@ const zlib = require('zlib');
 const { migrate, query } = require('./db');
 const { API, seed, bump } = require('./app');
 const IMS = require('./ims');
+const CALLS = require('./calls');
 
 const PORT = process.env.PORT || 3000;
 const PASSCODE = String(process.env.APP_PASSCODE || '');
@@ -240,7 +241,7 @@ async function prepareDb(attempt) {
   }
 }
 
-/** IMS stock + quotation templates: read the Google Sheets now and every 10 minutes (only if links are saved in Setup). */
+/** IMS stock + quotation templates + Nodzo calls: read the Google Sheets now and every 10 minutes (only if links are saved in Setup). */
 async function syncStockNow() {
   try {
     const r = await IMS.syncIms({ ip: 'server', device: 'auto' }, 'Auto');
@@ -249,6 +250,9 @@ async function syncStockNow() {
     const t = await IMS.syncTemplates({ ip: 'server', device: 'auto' }, 'Auto');
     if (t.success) { bump(); console.log('[templates] ' + t.message); }
     else if (!/not set/.test(t.error || '')) console.log('[templates] ' + t.error);
+    const c = await CALLS.syncCalls({ ip: 'server', device: 'auto' }, 'Auto');
+    if (c.success) { bump(); if (!/No new calls/.test(c.message)) console.log('[nodzo] ' + c.message); }
+    else if (!/not set/.test(c.error || '')) console.log('[nodzo] ' + c.error);
   } catch (e) { console.error('[ims]', e.message); }
 }
 setInterval(() => { if (DB_READY) syncStockNow(); }, 10 * 60000).unref();
