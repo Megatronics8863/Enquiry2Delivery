@@ -126,6 +126,12 @@ function openEnq(no){
         '<tr class="tot"><td></td><td>Total</td><td>'+fmt(tq)+'</td><td>'+rs(ta)+'</td><td></td><td></td></tr></table></div>'+
       (r.orders.length?'<div class="sec">Orders</div>'+r.orders.map(function(o){ return '<a class="lnk" onclick="openAccount('+jsq(o.orderNo)+')">'+esc(o.orderNo)+'</a> ('+esc(o.type)+', '+esc(o.status)+')'; }).join(' · '):'')+
       '<div class="sec">✅ FMS — Planned / Actual / Delay</div>'+timelineTable(r.tasks)+
+      (r.calls&&r.calls.length?'<div class="sec">📞 Calls from Nodzo ('+r.calls.length+')</div><div class="small" style="margin-bottom:6px">'+
+        ['Incoming','Outgoing','Missed','No answer'].map(function(d){ return d+': <b>'+r.calls.filter(function(c){ return c.dirLabel===d; }).length+'</b>'; }).join(' · ')+'</div>'+
+        '<div class="tw" style="max-height:320px"><table><tr><th>Date &amp; Time</th><th>Type</th><th>Duration</th><th>Agent → Staff</th><th>Status</th><th>Summary</th></tr>'+
+        r.calls.map(function(c){ var cls={Missed:'bad',Incoming:'ok',Outgoing:'info','No answer':'wn'}[c.dirLabel]||'gr';
+          return '<tr><td class="nowrap">'+esc(c.at)+'</td><td><span class="bd '+cls+'">'+esc(c.dirLabel)+'</span></td><td>'+Math.floor(c.duration/60)+':'+('0'+(c.duration%60)).slice(-2)+'</td>'+
+            '<td class="small">'+esc(c.agent)+(c.staff&&c.staff!==c.agent?' → '+esc(c.staff):'')+'</td><td class="small">'+esc(c.status)+'</td><td class="small">'+esc(c.summary)+'</td></tr>'; }).join('')+'</table></div>':'')+
       (r.quotes.length?'<div class="sec">Quotations</div>'+r.quotes.map(function(q){ return '<div>'+esc(q.quoteNo)+' · '+rs(q.total)+' · '+esc(q.at)+' · '+esc(q.by)+'</div>'; }).join(''):'')+
       (r.followups.length?'<div class="sec">Follow-ups</div><div class="tw"><table><tr><th>When</th><th>Type</th><th>Notes</th><th>Next</th><th>By</th></tr>'+r.followups.map(function(f){ return '<tr><td class="nowrap">'+esc(f.at)+'</td><td>'+esc(f.type)+'</td><td>'+esc(f.notes)+'</td><td>'+esc(f.nextDate)+'</td><td>'+esc(f.by)+'</td></tr>'; }).join('')+'</table></div>':'')+
       (r.history.length?'<details style="margin-top:10px"><summary class="lnk">Change history ('+r.history.length+')</summary><div class="tw"><table><tr><th>When</th><th>Ref</th><th>Field</th><th>Old</th><th>New</th><th>By</th></tr>'+
@@ -353,6 +359,8 @@ function reportHtml(r){
       (r.lateTasks.map(function(t){ return '<tr><td><b>'+esc(t.who)+'</b></td><td>'+esc(t.refNo)+'</td><td>'+esc(t.customer)+'</td><td>'+t.stepNo+'. '+esc(t.what)+'</td><td>'+esc(t.planned)+'</td><td class="red"><b>'+t.lateBy+'</b></td></tr>'; }).join('')||'<tr><td colspan="6" class="muted">No late tasks 🎉</td></tr>')+'</table></div>'+
     (r.doneLate.length?'<div class="sec">⏱ Finished late in this period ('+r.doneLate.length+')</div><div class="tw"><table><tr><th>Person</th><th>Ref</th><th>Step</th><th>Planned</th><th>Actual</th><th>Delay (h)</th></tr>'+
       r.doneLate.map(function(t){ return '<tr><td>'+esc(t.who)+'</td><td>'+esc(t.refNo)+'</td><td>'+t.stepNo+'. '+esc(t.what)+'</td><td>'+esc(t.planned)+'</td><td>'+esc(t.actual)+'</td><td class="red">+'+t.delay+'</td></tr>'; }).join('')+'</table></div>':'')+
+    (r.calls&&r.calls.length?'<div class="sec">📞 Calls (Nodzo) per staff</div><div class="tw"><table><tr><th>Staff</th><th>Total</th><th>Incoming</th><th>Outgoing</th><th>Missed</th><th>No answer</th><th>Talk (min)</th><th>Customers</th></tr>'+
+      r.calls.map(function(x){ return '<tr><td><b>'+esc(x.staff)+'</b></td><td>'+x.total+'</td><td class="green">'+x.incoming+'</td><td>'+x.outgoing+'</td><td class="red">'+x.missed+'</td><td class="orange">'+x.noAnswer+'</td><td>'+x.talkMin+'</td><td>'+x.customers+'</td></tr>'; }).join('')+'</table></div>':'')+
     '<div class="sec">📋 Enquiry Details ('+r.enquiries.length+')</div><div class="tw"><table><tr><th>#</th><th>Date</th><th>Enq No.</th><th>Customer</th><th>Phone</th><th>Staff</th><th>Status</th><th>Products</th></tr>'+
       (r.enquiries.map(function(e,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(e.date)+'</td><td>'+esc(e.enqNo)+'</td><td>'+esc(e.customer)+'</td><td>'+esc(e.phone)+'</td><td>'+esc(e.staff)+'</td><td>'+esc(e.status)+'</td><td class="small">'+esc(e.items)+'</td></tr>'; }).join('')||'<tr><td colspan="8" class="muted">No enquiries</td></tr>')+'</table></div>'+
     '<div class="sec">👥 Sales Co-ordinator Performance</div><div class="tw"><table><tr><th>Staff</th><th>Enq</th><th>F-Up</th><th>Quot</th><th>Total</th></tr>'+
@@ -366,6 +374,7 @@ function reportWa(){
   var r=REP, s=r.summary;
   var msg='📊 *'+(B.settings.company_name||'Megatronics')+' — Business Report*\n'+r.from+(r.from!==r.to?' to '+r.to:'')+'\n━━━━━━━━━━━━━━━━\n'+
     '📋 New Enquiries: *'+s.enquiries+'*\n📦 Orders: *'+s.orders+'* (Reg '+s.regular+' | Pkg '+s.package+')\n💰 Payments: *₹'+fmt(s.advance)+'*\n✅ Delivered: *'+s.delivered+'* (₹'+fmt(s.deliveredValue)+')\n'+
+    (r.calls&&r.calls.length?'📞 Calls: *'+r.calls.reduce(function(t,x){ return t+x.total; },0)+'* (missed '+r.calls.reduce(function(t,x){ return t+x.missed; },0)+')\n':'')+
     '━━━━━━━━━━━━━━━━\n*FMS (done / on time / late now)*\n'+r.fms.map(function(x){ return '• '+x.who+': '+x.done+' / '+x.onTime+' / '+(x.lateNow?'🔴'+x.lateNow:'0')+(x.score!=null?' ('+x.score+'%)':''); }).join('\n')+
     (r.lateTasks.length?'\n━━━━━━━━━━━━━━━━\n🔴 *Late now ('+r.lateTasks.length+')*\n'+r.lateTasks.slice(0,25).map(function(t){ return '• '+t.who+': '+t.refNo+' '+t.what+' (+'+t.lateBy+'h)'; }).join('\n'):'')+
     '\n━━━━━━━━━━━━━━━━\n🛒 Pending procurement: '+r.pending.length+' items';
@@ -393,5 +402,5 @@ function exportExcel(){ toast('Preparing Excel…','info'); api('exportAll',[],f
 function reportExcel(){
   if(!REP) return; var r=REP;
   excelFile('Report_'+RP.from+'_'+RP.to+'.xls',{Summary:[r.summary],FMS_People:r.fms,Late_Now:r.lateTasks.map(function(t){ return {who:t.who,ref:t.refNo,customer:t.customer,step:t.stepNo+'. '+t.what,planned:t.planned,late_hrs:t.lateBy}; }),
-    Enquiries:r.enquiries,Staff:r.staff,Procurement:r.pending});
+    Enquiries:r.enquiries,Staff:r.staff,Calls:r.calls||[],Procurement:r.pending});
 }
