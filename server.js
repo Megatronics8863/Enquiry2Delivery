@@ -34,6 +34,15 @@ const SESSION_DAYS = 30;
 
 let DB_READY = false, DB_ERROR = '';
 
+/** Folder with the pages: "public" (or "Public" if it was created with a capital P on GitHub). */
+const fs = require('fs');
+const PUBLIC = ['public', 'Public'].map((d) => path.join(__dirname, d)).find((d) => fs.existsSync(d)) || path.join(__dirname, 'public');
+/** A file inside the pages folder, accepting either small or capital first letter (index.html / Index.html). */
+function pageFile(name) {
+  const a = path.join(PUBLIC, name), b = path.join(PUBLIC, name.charAt(0).toUpperCase() + name.slice(1));
+  return fs.existsSync(a) ? a : b;
+}
+
 // ── Never crash on an unexpected error ────────────────────────────────
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e && e.message ? e.message : e));
 process.on('uncaughtException', (e) => console.error('[uncaughtException]', e && e.message ? e.message : e));
@@ -124,7 +133,7 @@ app.get('/health', async (req, res) => {
 
 app.get('/login', (req, res) => {
   if (isLoggedIn(req)) return res.redirect('/');
-  res.sendFile(path.join(__dirname, 'public', 'login.html'));
+  res.sendFile(pageFile('login.html'));
 });
 
 app.post('/login', express.json({ limit: '2kb' }), (req, res) => {
@@ -157,7 +166,7 @@ app.post('/logout', (req, res) => {
 });
 
 /** Page assets (styles + screens code). They hold no data; all data needs sign-in. */
-app.use('/assets', express.static(path.join(__dirname, 'public', 'assets'), { index: false, maxAge: '10m' }));
+app.use('/assets', express.static(['assets', 'Assets'].map((d) => path.join(PUBLIC, d)).find((d) => fs.existsSync(d)) || path.join(PUBLIC, 'assets'), { index: false, maxAge: '10m' }));
 
 /** The app page. */
 app.get('/', (req, res) => {
@@ -165,7 +174,7 @@ app.get('/', (req, res) => {
   if (problem) return res.status(500).send('<h3 style="font-family:sans-serif;color:#c53030">' + problem + '</h3>');
   if (!isLoggedIn(req)) return res.redirect('/login');
   res.set('Cache-Control', 'no-store');
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  res.sendFile(pageFile('index.html'));
 });
 
 /**
