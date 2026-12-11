@@ -12,10 +12,10 @@ function pgSetup(){
     $('pinGo').onclick=go2; $('pinIn').onkeydown=function(e){ if(e.key==='Enter') go2(); }; $('pinIn').focus();
     return;
   }
-  var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['pin','🔑 Admin PIN']];
+  var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['nodzo','📞 Nodzo Calls'],['pin','🔑 Admin PIN']];
   $('app').innerHTML=head('Setup','<button class="btn l s" onclick="PIN=\'\';pgSetup()">🔒 Lock</button>')+
     '<div class="tabs">'+tabs.map(function(t){ return '<button class="'+(STAB===t[0]?'on':'')+'" onclick="STAB=\''+t[0]+'\';lsSet(\'stab\',STAB);pgSetup()">'+t[1]+'</button>'; }).join('')+'</div><div id="sBody" class="card"></div>';
-  ({steps:setSteps,staff:setStaff,company:setCompany,hours:setHours,tpl:setTpl,ims:setIms,pin:setPin}[STAB]||setSteps)();
+  ({steps:setSteps,staff:setStaff,company:setCompany,hours:setHours,tpl:setTpl,ims:setIms,nodzo:setNodzo,pin:setPin}[STAB]||setSteps)();
 }
 /** Reload start-up data after a Setup save. */
 function rebootSetup(){ api('getBoot',[],function(r){ B=r; lsSet('boot',r); fillMe(); pgSetup(); },null,true); }
@@ -166,6 +166,31 @@ function setTpl(){
     $('tpRef').onclick=function(){ api('refreshTemplates',[me()||'Admin'],function(){ rebootSetup(); },this); };
   };
   draw();
+}
+
+// ── Nodzo call log (Google Sheet) ─────────────────────────────────────
+function setNodzo(){
+  var s=B.settings, staff=staffNames();
+  var col=function(id,label,v){ return '<div class="f"><label>'+label+'</label><input id="'+id+'" maxlength="2" value="'+esc(v)+'"></div>'; };
+  $('sBody').innerHTML='<div class="alert info"><b>How it works:</b> every caller (phone number) becomes <b>one enquiry</b> in the Enquiry List and all their calls are counted on it. '+
+    'A <b>missed</b> call opens a “Call back” task (Missed Call FMS — set WHO / WHEN in FMS Steps). When Nodzo shows a connected incoming or outgoing call to that customer, the task closes by itself with the real call time. '+
+    'Calls from before you save this link are counted but do not create tasks. The app reads the sheet every 10 minutes and never changes it. '+
+    'Share the sheet as <b>Anyone with the link → Viewer</b>.</div>'+
+    '<div class="fg"><div class="f full"><label>Nodzo sheet link</label><input id="nzU" value="'+esc(s.nz_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"></div>'+
+    col('nzD','Date & Time column',s.nz_date_col)+col('nzA','Agent Name column',s.nz_agent_col)+col('nzP','Customer Phone column',s.nz_phone_col)+col('nzN','Customer Name column',s.nz_name_col)+
+    col('nzR','Direction column',s.nz_dir_col)+col('nzT','Duration column',s.nz_dur_col)+col('nzS','Summary column',s.nz_sum_col)+col('nzI','Call ID column',s.nz_id_col)+'</div>'+
+    '<div class="fg" style="margin-top:10px"><div class="f"><label>Agent names → staff (e.g. OFFICE=Subiya)</label><input id="nzM" value="'+esc(s.nz_agent_map)+'"></div>'+
+    '<div class="f"><label>Unknown agent → staff</label><select id="nzF">'+opts(staff,s.nz_default_staff)+'</select></div>'+
+    '<div class="f"><label>Sales Platform for call enquiries</label><select id="nzL">'+opts(B.lists.platforms,s.nz_platform)+'</select></div>'+
+    '<div class="f"><label>New enquiry if last one closed more than … days ago</label><input id="nzW" type="number" min="0" max="365" value="'+esc(s.nz_new_days||30)+'"></div>'+
+    '<div class="f full"><label>Ignore these numbers (vendors, family, own phones — staff numbers are ignored automatically)</label><textarea id="nzX" rows="2" placeholder="9886166093, 7676888727">'+esc(s.nz_ignore)+'</textarea></div></div>'+
+    '<p class="small">Tasks are made for calls after: <b>'+esc(s.nz_since||'(when you first save the link)')+'</b><br>Last read: <b>'+esc(s.nz_last_result||'never')+'</b></p>'+
+    '<div class="acts"><button class="btn l" id="nzRef">↻ Read calls now</button><button class="btn p" id="nzSave">💾 Save Nodzo settings</button></div>';
+  var vals=function(){ return {url:$('nzU').value,dateCol:$('nzD').value,agentCol:$('nzA').value,phoneCol:$('nzP').value,nameCol:$('nzN').value,dirCol:$('nzR').value,durCol:$('nzT').value,
+    sumCol:$('nzS').value,idCol:$('nzI').value,agentMap:$('nzM').value,defaultStaff:$('nzF').value,platform:$('nzL').value,newDays:$('nzW').value,ignore:$('nzX').value}; };
+  $('nzSave').onclick=function(){ var btn=this; api('saveNodzo',[PIN,vals(),me()||'Admin'],function(){ toast('Saved — reading calls (first time can take a minute)…','info');
+    api('refreshCalls',[me()||'Admin'],function(){ DATA={}; rebootSetup(); },null,false); },btn); };
+  $('nzRef').onclick=function(){ api('refreshCalls',[me()||'Admin'],function(){ DATA={}; rebootSetup(); },this); };
 }
 
 // ── IMS Google Sheet + products by hand ───────────────────────────────
