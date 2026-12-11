@@ -226,12 +226,15 @@ async function prepareDb(attempt) {
   }
 }
 
-/** IMS stock: read the Google Sheet now and every 10 minutes (only if a link is saved in Setup). */
+/** IMS stock + quotation templates: read the Google Sheets now and every 10 minutes (only if links are saved in Setup). */
 async function syncStockNow() {
   try {
     const r = await IMS.syncIms({ ip: 'server', device: 'auto' }, 'Auto');
     if (r.success) { bump(); console.log('[ims] ' + r.message); }
     else if (!/not set/.test(r.error || '')) console.log('[ims] ' + r.error);
+    const t = await IMS.syncTemplates({ ip: 'server', device: 'auto' }, 'Auto');
+    if (t.success) { bump(); console.log('[templates] ' + t.message); }
+    else if (!/not set/.test(t.error || '')) console.log('[templates] ' + t.error);
   } catch (e) { console.error('[ims]', e.message); }
 }
 setInterval(() => { if (DB_READY) syncStockNow(); }, 10 * 60000).unref();
