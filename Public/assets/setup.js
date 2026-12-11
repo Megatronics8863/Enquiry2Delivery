@@ -130,14 +130,27 @@ function setHours(){
     if(!Object.keys(v).length) return toast('Type at least one number','err'); api('saveSettings',[PIN,v,me()||'Admin'],function(){ rebootSetup(); },this); };
 }
 
-// ── Quotation templates ───────────────────────────────────────────────
+// ── Quotation templates: from a Google Sheet (like IMS) and/or typed here ──
 function setTpl(){
-  var list=(B.templates||[]).map(function(t){ return {id:t.id,name:t.name,text:t.items.map(function(i){ return i.product+' | '+i.qty+' | '+i.rate+' | '+(i.gst==null?18:i.gst); }).join('\n')}; });
+  var st=B.settings, sheetT=(B.templates||[]).filter(function(t){ return t.source==='sheet'; });
+  var list=(B.templates||[]).filter(function(t){ return t.source!=='sheet'; }).map(function(t){ return {id:t.id,name:t.name,text:t.items.map(function(i){ return i.product+' | '+i.qty+' | '+i.rate+' | '+(i.gst==null?18:i.gst); }).join('\n')}; });
+  var col=function(id,label,v){ return '<div class="f"><label>'+label+'</label><input id="'+id+'" maxlength="2" value="'+esc(v)+'"></div>'; };
   var draw=function(){
-    $('sBody').innerHTML='<div class="alert info">Standard packages for the Quotation screen. One product per line: <b>Product | Qty | Rate | GST%</b></div>'+
+    $('sBody').innerHTML='<div class="sec" style="margin-top:0">📄 Templates from Google Sheet</div>'+
+      '<div class="alert info">Open your <b>Standard Quotation</b> tab, copy the link from the address bar (it ends with <b>#gid=…</b>) and paste it here. The sheet must be shared <b>Anyone with the link → Viewer</b>. '+
+      'Rows with the same <b>Template Name</b> make one template. The app reads the sheet every 10 minutes and when you press Refresh — it never changes your sheet.</div>'+
+      '<div class="fg"><div class="f full"><label>Standard Quotation sheet link</label><input id="tpU" value="'+esc(st.tpl_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=…"></div>'+
+      col('tpN','Template Name column',st.tpl_name_col)+col('tpP','Item Description column',st.tpl_product_col)+col('tpQ','Qty column',st.tpl_qty_col)+
+      col('tpR','Amount (rate) column',st.tpl_rate_col)+col('tpW','Warranty / notes column (optional)',st.tpl_note_col)+'</div>'+
+      '<p class="small">Last read: <b>'+esc(st.tpl_last_result||'never')+'</b></p>'+
+      '<div class="acts"><button class="btn l" id="tpRef">↻ Refresh templates now</button><button class="btn p" id="tpSave">💾 Save sheet link</button></div>'+
+      (sheetT.length?'<div class="tw"><table><tr><th>#</th><th>Template (from sheet)</th><th>Lines</th><th class="r">Total ₹</th></tr>'+sheetT.map(function(t,k){
+        var tot=t.items.reduce(function(a,i){ return a+(Number(i.qty)||0)*(Number(i.rate)||0); },0);
+        return '<tr><td>'+(k+1)+'</td><td><b>'+esc(t.name)+'</b><div class="small muted">'+t.items.map(function(i){ return esc(i.product)+' x'+fmt(i.qty); }).join(', ')+'</div></td><td>'+t.items.length+'</td><td class="r">'+fmt(tot)+'</td></tr>'; }).join('')+'</table></div>':'')+
+      '<div class="sec">✏️ Extra templates typed here (optional)</div><div class="alert info">One product per line: <b>Product | Qty | Rate | GST%</b></div>'+
       list.map(function(t,i){ return '<div class="card"><div class="bar"><input data-i="'+i+'" data-k="name" maxlength="100" value="'+esc(t.name)+'" placeholder="Template name" style="flex:1"><button class="btn r s" data-del="'+i+'">✕ Remove</button></div>'+
         '<textarea data-i="'+i+'" data-k="text" rows="5" placeholder="QA9000 Amplifier | 2 | 18000 | 18">'+esc(t.text)+'</textarea></div>'; }).join('')+
-      '<div class="acts" style="justify-content:space-between"><button class="btn l" id="tAdd">+ Add template</button><button class="btn p" id="tSave">💾 Save templates</button></div>';
+      '<div class="acts" style="justify-content:space-between"><button class="btn l" id="tAdd">+ Add template</button><button class="btn p" id="tSave">💾 Save typed templates</button></div>';
     $('sBody').querySelectorAll('[data-k]').forEach(function(el){ el.oninput=function(){ list[+el.getAttribute('data-i')][el.getAttribute('data-k')]=el.value; }; });
     $('sBody').querySelectorAll('[data-del]').forEach(function(b){ b.onclick=function(){ list.splice(+b.getAttribute('data-del'),1); draw(); }; });
     $('tAdd').onclick=function(){ list.push({name:'',text:''}); draw(); };
@@ -146,6 +159,11 @@ function setTpl(){
         return p[0]?{product:p[0],qty:p[1]||1,rate:p[2]||0,gst:p[3]||18}:null; }).filter(Boolean)}; });
       api('saveTemplates',[PIN,out,me()||'Admin'],function(){ rebootSetup(); },this);
     };
+    $('tpSave').onclick=function(){
+      api('saveTplSheet',[PIN,{url:$('tpU').value,nameCol:$('tpN').value,productCol:$('tpP').value,qtyCol:$('tpQ').value,rateCol:$('tpR').value,noteCol:$('tpW').value},me()||'Admin'],
+        function(){ api('refreshTemplates',[me()||'Admin'],function(){ rebootSetup(); },null,false); },this);
+    };
+    $('tpRef').onclick=function(){ api('refreshTemplates',[me()||'Admin'],function(){ rebootSetup(); },this); };
   };
   draw();
 }
