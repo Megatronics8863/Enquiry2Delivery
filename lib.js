@@ -97,6 +97,9 @@ const DEFAULT_SETTINGS = {
   work_start: '10:00', work_end: '19:00', lunch_start: '13:30', lunch_end: '14:30', weekly_off: 'Sun',
   next_ENQ: '1', next_REG: '1', next_PKG: '1', next_QT: '1',
   ims_url: '', ims_name_col: 'B', ims_stock_col: 'D', ims_sku_col: 'A', ims_last_sync: '', ims_last_result: '',
+  nz_url: '', nz_date_col: 'A', nz_agent_col: 'C', nz_phone_col: 'E', nz_name_col: 'F', nz_dir_col: 'G', nz_dur_col: 'H',
+  nz_status_col: 'I', nz_type_col: 'J', nz_ai_col: 'K', nz_lead_col: 'L', nz_sent_col: 'M', nz_sum_col: 'N', nz_id_col: 'O',
+  nz_agent_map: 'OFFICE=Subiya', nz_default_staff: 'Subiya', nz_platform: 'Phone', nz_ignore: '', nz_since: '', nz_last_result: '', nz_new_days: '30',
   tpl_url: '', tpl_name_col: 'A', tpl_product_col: 'C', tpl_qty_col: 'D', tpl_rate_col: 'E', tpl_note_col: 'F', tpl_last_result: '',
   ask_wa_next: 'Yes',
   admin_pin_hash: ''
