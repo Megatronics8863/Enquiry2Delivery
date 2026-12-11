@@ -74,7 +74,9 @@ async function base(db, fresh) {
   const isPool = typeof db.totalCount === 'number';
   const [st, hol, staff, steps] = isPool ? await Promise.all([L.settings(db), L.holidays(db), L.staffList(db), E.loadSteps(db)])
     : [await L.settings(db), await L.holidays(db), await L.staffList(db), await E.loadSteps(db)];
-  const val = { st, hol, staff, steps, cal: L.makeCalendar(st, hol) };
+  const alias = {};
+  try { (await db.query('select old_name, new_name from mgx.staff_alias')).rows.forEach((r) => { alias[r.old_name] = r.new_name; }); } catch (e) { /* table made on next start */ }
+  const val = { st, hol, staff, steps, cal: L.makeCalendar(st, hol), alias };
   if (!fresh) BASE = { val, until: L.nowMs() + 5 * 60000 };
   return val;
 }
@@ -279,7 +281,7 @@ function getEnquiry(ctx, enqNo) {
     const orders = qO.rows.map((r) => ({ orderNo: r.order_no, type: r.order_type, status: r.status }));
     const tasks = qT.rows.map((r) => E.taskOut(b, r));
     const history = qH.rows.map((r) => ({ at: L.fmtTs(L.toMs(r.ts)), ref: r.ref_no, field: r.field, old: r.old_value, now: r.new_value, by: r.changed_by }));
-    const calls = qC.rows.map(callOut);
+    const calls = qC.rows.map((r) => callOut(r, b));
     return { success: true, enq: {
       enqNo: e.enq_no, date: L.ymdToDmy(e.enq_date), customer: e.customer, phone: e.phone, place: e.place, platform: e.platform,
       staff: e.staff, priority: e.priority, notes: e.notes, addedBy: e.added_by, status: e.status, lostReason: e.lost_reason,
@@ -287,9 +289,10 @@ function getEnquiry(ctx, enqNo) {
     }, items, quotes, followups, orders, tasks, history, calls };
   });
 }
-function callOut(r) {
+function callOut(r, b) {
+  const al = (b && b.alias) || {};
   return { id: r.call_id, at: L.fmtTs(L.toMs(r.call_at)), direction: r.direction, dirLabel: CALLS.DIR_LABEL[r.direction] || r.direction,
-           duration: r.duration_sec, agent: r.agent, staff: r.staff, status: r.call_status, type: r.call_type, ai: r.ai_score, lead: r.lead_score,
+           duration: r.duration_sec, agent: r.agent, staff: al[r.staff] || r.staff, status: r.call_status, type: r.call_type, ai: r.ai_score, lead: r.lead_score,
            sentiment: r.sentiment, summary: r.summary, name: r.customer_name };
 }
 function fuOut(r) {
@@ -383,7 +386,8 @@ function getQuoteData(ctx, enqNo) {
     enqNo = txt(enqNo, 30).toUpperCase();
     const [sm, qE, qL, qI] = await Promise.all([stockMap(db),
       db.query('select * from mgx.enquiries where enq_no=$1', [enqNo]),
-      db.query('select quote_no, items, total, created_at, sales_head from mgx.quotations where enq_no=$1 order by id desc limit 1', [enqNo]),
+      db.query(`select quote_no, items, total, created_at, coalesce((select a.new_name from mgx.staff_alias a where a.old_name=q.sales_head), q.sales_head) sales_head
+                from mgx.quotations q where enq_no=$1 order by id desc limit 1`, [enqNo]),
       db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])]);
     const e = qE.rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
@@ -884,10 +888,12 @@ function getReport(ctx, from, to) {
       .map((x) => ({ orderNo: x.order_no, type: x.order_type, customer: x.customer, product: x.product, qty: Number(x.qty), inStore: Number(x.in_store), toOrder: Number(x.to_order), status: x.purchase_status, eta: x.stock_eta ? L.ymdToDmy(x.stock_eta) : '' }));
     const lateTasks = (await db.query("select * from mgx.tasks where status='Pending' and planned < now() order by who, planned")).rows.map((x) => E.taskOut(b, x));
     const doneLate = (await db.query(`select * from mgx.tasks where status in ('Done','Done (auto)') and delay_hrs > 0 and (actual at time zone 'Asia/Kolkata')::date between $1 and $2 order by who, actual`, [r.f, r.t])).rows.map((x) => E.taskOut(b, x));
-    const callStaff = (await db.query(`select staff, count(*) n, count(*) filter (where direction='inbound') i, count(*) filter (where direction='outbound') o,
-                                       count(*) filter (where direction='missed') m, count(*) filter (where direction='no_answer') na, coalesce(sum(duration_sec),0) secs,
-                                       count(distinct phone) customers
-                                       from mgx.calls where (call_at at time zone 'Asia/Kolkata')::date between $1 and $2 group by staff order by staff`, [r.f, r.t])).rows
+    // old staff names in the call history are counted under the new name (renamed staff)
+    const callStaff = (await db.query(`select coalesce(a.new_name, c.staff) staff, count(*) n, count(*) filter (where c.direction='inbound') i, count(*) filter (where c.direction='outbound') o,
+                                       count(*) filter (where c.direction='missed') m, count(*) filter (where c.direction='no_answer') na, coalesce(sum(c.duration_sec),0) secs,
+                                       count(distinct c.phone) customers
+                                       from mgx.calls c left join mgx.staff_alias a on a.old_name = c.staff
+                                       where (c.call_at at time zone 'Asia/Kolkata')::date between $1 and $2 group by 1 order by 1`, [r.f, r.t])).rows
       .map((x) => ({ staff: x.staff || '—', total: Number(x.n), incoming: Number(x.i), outgoing: Number(x.o), missed: Number(x.m), noAnswer: Number(x.na),
                      talkMin: Math.round(Number(x.secs) / 60), customers: Number(x.customers) }));
     return { success: true, from: L.ymdToDmy(r.f), to: L.ymdToDmy(r.t), calls: callStaff,
@@ -948,7 +954,32 @@ function saveStaff(ctx, pin, list, user) {
       if (!name) return fail('Row ' + (i + 1) + ': name is required.');
       if (seen[name.toLowerCase()]) return fail('"' + name + '" is listed twice.');
       if (txt(x.phone, 30) && !ph) return fail(name + ': WhatsApp number must be 10 digits.');
-      seen[name.toLowerCase()] = 1; out.push({ name, ph, active: x.active !== false, order: i });
+      seen[name.toLowerCase()] = 1; out.push({ name, ph, active: x.active !== false, order: i, orig: txt(x.orig, 60) });
+    }
+    // RENAME (e.g. "Subiya" → "Office Subiya"): the person keeps all their work under the new name
+    const renamed = [];
+    for (const s of out) {
+      if (!s.orig || s.orig.toLowerCase() === s.name.toLowerCase()) continue;
+      const old = (await db.query('select name from mgx.staff where lower(name)=lower($1)', [s.orig])).rows[0];
+      if (!old) continue;                                                     // new person, not a rename
+      if ((await db.query('select 1 from mgx.staff where lower(name)=lower($1)', [s.name])).rowCount) return fail('"' + s.name + '" already exists — choose another name.');
+      const from = old.name, to = s.name, n = {};
+      await db.query('update mgx.staff set name=$2, updated_at=now() where name=$1', [from, to]);
+      n.enq = (await db.query('update mgx.enquiries set staff=$2 where staff=$1', [from, to])).rowCount;
+      n.added = (await db.query('update mgx.enquiries set added_by=$2 where added_by=$1', [from, to])).rowCount;
+      n.ord = (await db.query('update mgx.orders set staff=$2 where staff=$1', [from, to])).rowCount;
+      n.tasks = (await db.query('update mgx.tasks set who=$2 where who=$1', [from, to])).rowCount;
+      n.steps = (await db.query('update mgx.fms_steps set who=$2 where who=$1', [from, to])).rowCount;
+      const st = await L.settings(db);
+      if (st.nz_default_staff === from) await L.setSetting(db, 'nz_default_staff', to, user);
+      const map = String(st.nz_agent_map || '').split(/([,\n])/).map((x) => { const i = x.indexOf('='); return i > 0 && x.slice(i + 1).trim().toLowerCase() === from.toLowerCase() ? x.slice(0, i + 1) + to : x; }).join('');
+      if (map !== st.nz_agent_map) await L.setSetting(db, 'nz_agent_map', map, user);
+      await db.query(`insert into mgx.staff_alias(old_name, new_name, renamed_by) values ($1,$2,$3)
+                      on conflict (old_name) do update set new_name=excluded.new_name, renamed_at=now(), renamed_by=excluded.renamed_by`, [from, to, txt(user, 60)]);
+      await db.query('update mgx.staff_alias set new_name=$2 where new_name=$1', [from, to]);   // earlier renames follow too
+      await L.hist(db, 'STAFF', 'name', from, to, user);
+      await L.log(db, ctx, 'STAFF_RENAMED', from + ' → ' + to + ' | enquiries ' + n.enq + ', added-by ' + n.added + ', orders ' + n.ord + ', tasks ' + n.tasks + ', FMS steps ' + n.steps, user);
+      renamed.push(from + ' → ' + to + ' (' + (n.enq + n.added + n.ord + n.tasks + n.steps) + ' records updated)');
     }
     for (const s of out) {
       const r = await db.query('update mgx.staff set name=$1, phone=$2, active=$3, sort_order=$4, updated_at=now() where lower(name)=lower($1)', [s.name, s.ph, s.active, s.order]);
@@ -956,7 +987,7 @@ function saveStaff(ctx, pin, list, user) {
     }
     const off = await db.query('update mgx.staff set active=false, sort_order=1000, updated_at=now() where active and not (lower(name) = any($1::text[]))', [out.map((s) => s.name.toLowerCase())]);
     await L.log(db, ctx, 'SETUP_STAFF', out.length + ' saved' + (off.rowCount ? ', ' + off.rowCount + ' made inactive' : ''), user);
-    return { success: true, message: 'Staff saved.' };
+    return { success: true, message: 'Staff saved.' + (renamed.length ? ' Renamed: ' + renamed.join('; ') + '.' : '') };
   });
 }
 /** Company details, dropdown lists, WhatsApp numbers, starting numbers, working hours. */
@@ -1220,11 +1251,14 @@ async function seed() {
   return withTx(async (db) => {
     // v3.1: Sales Head on quotations (added safely, nothing removed)
     await db.query("alter table mgx.quotations add column if not exists sales_head text not null default ''");
+    // v3.4: renamed staff — old name → new name (history rows keep the old name; screens show the new one)
+    await db.query(`create table if not exists mgx.staff_alias (old_name text primary key, new_name text not null,
+                    renamed_at timestamptz not null default now(), renamed_by text not null default '')`);
     // v3.2: templates can come from a Google Sheet ('sheet') or be typed in Setup ('manual')
     await db.query("alter table mgx.quote_templates add column if not exists source text not null default 'manual'");
     const done = (await db.query("select value from mgx.settings where key='seeded'")).rows[0];
     if (!done && !(await db.query('select 1 from mgx.staff limit 1')).rowCount) {
-      const names = ['Santosh', 'Arif', 'Dinesh Sir', 'Subiya', 'Sheetal', 'Jahir', 'Sanjana'];
+      const names = ['Santosh', 'Arif', 'Dinesh Sir', 'Office Subiya', 'Sheetal', 'Jahir', 'Sanjana'];
       for (let i = 0; i < names.length; i++) await db.query('insert into mgx.staff(name, sort_order) values ($1,$2) on conflict do nothing', [names[i], i]);
     }
     // example steps for any FMS that has never had steps (also adds new FMS, e.g. Missed Call FMS, to running installs)
