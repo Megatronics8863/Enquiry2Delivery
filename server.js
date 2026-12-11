@@ -170,6 +170,34 @@ app.post('/logout', (req, res) => {
 /** Page assets (styles + screens code). They hold no data; all data needs sign-in. */
 app.use('/assets', express.static(['assets', 'Assets'].map((d) => path.join(PUBLIC, d)).find((d) => fs.existsSync(d)) || path.join(PUBLIC, 'assets'), { index: false, maxAge: '10m' }));
 
+/**
+ * Nodzo INSTANT LINK: POST /hook/nodzo/<secret>  body = one call or a list of calls (JSON).
+ * No passcode cookie (machines call it) — the long secret in the link is the key.
+ * Make a new link in Setup → Nodzo Calls if it ever leaks (the old one stops working).
+ * Max 60 messages per minute per sender.
+ */
+const HOOK_HITS = new Map();
+app.post('/hook/nodzo/:token', express.json({ limit: '1mb' }), express.urlencoded({ extended: false, limit: '1mb' }), async (req, res) => {
+  try {
+    const ip = String(req.ip || '?'), now = Date.now(), h = HOOK_HITS.get(ip) || { n: 0, t: now };
+    if (now - h.t > 60000) { h.n = 0; h.t = now; }
+    h.n++; HOOK_HITS.set(ip, h);
+    if (h.n > 60) return res.status(429).json({ success: false, error: 'Too many messages — slow down.' });
+    if (!DB_READY) return res.status(503).json({ success: false, error: 'Starting up — send again in a minute.' });
+    const st = (await query("select value from mgx.settings where key='nz_hook_token'")).rows[0];
+    const want = Buffer.from(String((st && st.value) || '')), got = Buffer.from(String(req.params.token || ''));
+    if (!want.length || want.length !== got.length || !crypto.timingSafeEqual(want, got)) return res.status(403).json({ success: false, error: 'Wrong link.' });
+    const body = req.body && Object.keys(req.body).length ? req.body : null;
+    if (!body) return res.status(400).json({ success: false, error: 'No call data in the message.' });
+    const r = await CALLS.syncCalls({ ip: ip.slice(0, 60), device: 'instant link' }, 'Nodzo (instant)', null, body);
+    if (r.success && r.counters && r.counters.calls) bump();
+    res.status(r.success ? 200 : 500).json({ success: !!r.success, message: r.message || r.error });
+  } catch (e) {
+    console.error('[hook]', e.message);
+    res.status(500).json({ success: false, error: 'Could not save the call — please send again.' });
+  }
+});
+
 /** The app page. */
 app.get('/', (req, res) => {
   const problem = configProblem();
@@ -241,7 +269,20 @@ async function prepareDb(attempt) {
   }
 }
 
-/** IMS stock + quotation templates + Nodzo calls: read the Google Sheets now and every 10 minutes (only if links are saved in Setup). */
+/**
+ * Nodzo calls: read the sheet every minute (only if a link is saved in Setup).
+ * Lists are refreshed only when something new came in.
+ */
+async function syncCallsNow() {
+  try {
+    const c = await CALLS.syncCalls({ ip: 'server', device: 'auto' }, 'Auto');
+    if (c.success && c.counters && (c.counters.calls || c.counters.fmsStarted)) { bump(); console.log('[nodzo] ' + c.message); }
+    else if (!c.success && !/not set/.test(c.error || '')) console.log('[nodzo] ' + c.error);
+  } catch (e) { console.error('[nodzo]', e.message); }
+}
+setInterval(() => { if (DB_READY) syncCallsNow(); }, 60000).unref();
+
+/** IMS stock + quotation templates: read the Google Sheets now and every 10 minutes (only if links are saved in Setup). */
 async function syncStockNow() {
   try {
     const r = await IMS.syncIms({ ip: 'server', device: 'auto' }, 'Auto');
@@ -250,9 +291,6 @@ async function syncStockNow() {
     const t = await IMS.syncTemplates({ ip: 'server', device: 'auto' }, 'Auto');
     if (t.success) { bump(); console.log('[templates] ' + t.message); }
     else if (!/not set/.test(t.error || '')) console.log('[templates] ' + t.error);
-    const c = await CALLS.syncCalls({ ip: 'server', device: 'auto' }, 'Auto');
-    if (c.success) { bump(); if (!/No new calls/.test(c.message)) console.log('[nodzo] ' + c.message); }
-    else if (!/not set/.test(c.error || '')) console.log('[nodzo] ' + c.error);
   } catch (e) { console.error('[ims]', e.message); }
 }
 setInterval(() => { if (DB_READY) syncStockNow(); }, 10 * 60000).unref();
