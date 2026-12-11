@@ -22,7 +22,10 @@ function needMe(){ if(me()) return false; toast('Select your name in 👤 (top r
 function fmt(n){ return new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(Number(n)||0); }
 function rs(n){ return '₹'+fmt(n); }
 function lsGet(k){ try{ var v=localStorage.getItem('mgx_'+k); return v?JSON.parse(v):null; }catch(e){ return null; } }
-function lsSet(k,v){ try{ localStorage.setItem('mgx_'+k,JSON.stringify(v)); }catch(e){} }
+function lsSet(k,v){ try{ localStorage.setItem('mgx_'+k,JSON.stringify(v)); }catch(e){ try{ localStorage.removeItem('mgx_'+k); }catch(e2){} } }
+/** SPEED: last list of each page is kept on this device → the page opens at once, fresh data replaces it a moment later. */
+function keep(k,v){ DATA[k]=v; lsSet('d_'+k,v); }
+function kept(k){ if(DATA[k]) return DATA[k]; var v=lsGet('d_'+k); if(v) DATA[k]=v; return v; }
 function todayYmd(){ var d=new Date(Date.now()+330*60000); return d.toISOString().slice(0,10); }
 function ymdToDmy(v){ var p=String(v||'').split('-'); return p.length===3&&p[0].length===4?p[2]+'-'+p[1]+'-'+p[0]:String(v||''); }
 function dmyToYmd(v){ var p=String(v||'').split('-'); return p.length===3&&p[2].length===4?p[2]+'-'+p[1]+'-'+p[0]:''; }
@@ -63,8 +66,9 @@ function api(fn,args,onOk,btn,quiet,noWa){
 
 // ── start-up ────────────────────────────────────────────────────────
 function boot(){
-  var saved=lsGet('boot'); if(saved&&!B){ B=saved; fillMe(); }
-  api('getBoot',[],function(r){ B=r; lsSet('boot',r); fillMe(); go(PAGE); loadProducts(); refreshTaskCount(); },null,true);
+  var saved=lsGet('boot');
+  if(saved&&!B){ B=saved; fillMe(); go(PAGE); }                 // instant: draw with the last known setup
+  api('getBoot',[],function(r){ var first=!saved; B=r; lsSet('boot',r); fillMe(); if(first||PAGE==='setup') go(PAGE); loadProducts(); refreshTaskCount(); },null,true);
 }
 function fillMe(){
   var cur=me()||lsGet('me')||'';
@@ -72,18 +76,22 @@ function fillMe(){
   $('brand').textContent=(B.settings.company_name||'MEGATRONICS').toUpperCase();
 }
 function loadProducts(){
-  api('getProducts',[],function(r){
+  var cp=lsGet('prod'); if(cp&&!Object.keys(PRODUCTS).length) fillProducts(cp);
+  api('getProducts',[],function(r){ lsSet('prod',r.products); fillProducts(r.products); },null,true);
+}
+function fillProducts(list){
+  (function(r){
     PRODUCTS={}; var h=[];
     r.products.forEach(function(p){ PRODUCTS[String(p.n).toLowerCase()]=p; if(h.length<8000) h.push('<option value="'+esc(p.n)+'">'+(p.s!=null?'Stock: '+p.s:'')+'</option>'); });
     $('prodList').innerHTML=h.join('');
-  },null,true);
+  })({products:list});
 }
 function stockBadge(name,stock){
   if(stock===undefined){ var p=PRODUCTS[String(name||'').toLowerCase()]; stock=p?p.s:null; }
   if(stock===null||stock===undefined) return '';
   return '<span class="bd '+(stock>0?'stock':'nostock')+'">Stock: '+esc(stock)+'</span>';
 }
-$('meSel').addEventListener('change',function(){ lsSet('me',me()); this.style.outline=''; if(PAGE==='tasks') go('tasks'); });
+$('meSel').addEventListener('change',function(){ lsSet('me',me()); this.style.outline=''; if(TASKS) countTasks(); if(PAGE==='tasks') go('tasks'); });
 $('hb').onclick=function(){ toggleMenu(); };
 $('shade').onclick=function(){ toggleMenu(false); };
 function toggleMenu(open){ var d=$('drawer'), o=open===undefined?!d.classList.contains('open'):open; d.classList.toggle('open',o); $('shade').classList.toggle('open',o); }
@@ -159,7 +167,12 @@ function pgDash(){
     return '<button class="pill'+(DF.k===x[0]?' on':'')+'" onclick="setDf(\''+x[0]+'\')">'+x[1]+'</button>'; }).join('');
   $('app').innerHTML=head('Dashboard')+'<div class="card"><div class="bar"><b class="small">Filter:</b>'+pills+
     '<input type="month" onchange="setDf(\'pick\',this.value)" title="Pick a month"></div><div id="dashBody" class="muted">Loading…</div></div>';
-  api('getDashboard',[DF.from,DF.to],function(r){
+  var dk='dash_'+DF.k+DF.from+DF.to, cd=lsGet('d_'+dk); if(cd) drawDash(cd);
+  api('getDashboard',[DF.from,DF.to],function(r){ lsSet('d_'+dk,r); if(PAGE==='dash') drawDash(r); },null,true);
+}
+function drawDash(r){
+  if(!$('dashBody')) return;
+  (function(){
     var c=r.cards;
     var k=function(n,l,cls,s,click){ return '<div class="kpi '+(cls||'')+'" onclick="'+(click||'')+'"><div class="n">'+n+'</div><div class="l">'+l+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>'; };
     var h='<div class="kpis">'+
@@ -178,24 +191,27 @@ function pgDash(){
     h+='<div class="sec">👥 Staff Performance</div><div class="tw"><table><tr><th>Staff</th><th>Enquiries</th><th>WhatsApp</th><th>Regular</th><th>Package</th><th>Delivered</th><th>Lost</th></tr>'+
       (r.staff.length?r.staff.map(function(x){ return '<tr><td><b>'+esc(x.staff)+'</b></td><td>'+x.enquiries+'</td><td>'+x.wa+'</td><td>'+x.regular+'</td><td>'+x.package+'</td><td>'+x.delivered+'</td><td>'+x.lost+'</td></tr>'; }).join(''):'<tr><td colspan="7" class="muted">No data yet</td></tr>')+'</table></div>';
     $('dashBody').className=''; $('dashBody').innerHTML=h;
-  },null,true);
+  })();
 }
 
 // ═══════════════════════════════════════════════════════════════════
 //  MY TASKS — every person sees what to do and before when
 // ═══════════════════════════════════════════════════════════════════
 var TASKS=null, TVIEW=lsGet('tview')||'me';
-function refreshTaskCount(){
-  api('getTasks',[],function(r){ TASKS=r; var mine=r.pending.filter(function(t){ return t.who===me(); });
+function refreshTaskCount(){ api('getTasks',[],function(r){ TASKS=r; lsSet('d_tasks',r); countTasks(); },null,true); }
+function countTasks(){
+  (function(r){ var mine=r.pending.filter(function(t){ return t.who===me(); });
     var late=mine.filter(function(t){ return t.lateBy>0||t.plannedMs<Date.now(); }).length, el=$('taskCnt');
-    el.style.display=mine.length?'':'none'; el.textContent=mine.length+(late?' ('+late+' late)':''); },null,true);
+    el.style.display=mine.length?'':'none'; el.textContent=mine.length+(late?' ('+late+' late)':''); })(TASKS);
 }
 function pgTasks(){
   $('app').innerHTML=head('My Tasks')+'<div id="tbody" class="card muted">Loading…</div>';
-  api('getTasks',[],function(r){ TASKS=r; drawTasks(); refreshTaskCount(); },null,true);
+  var ct=lsGet('d_tasks'); if(ct){ TASKS=ct; drawTasks(); }
+  api('getTasks',[],function(r){ TASKS=r; lsSet('d_tasks',r); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
 }
 function setTview(v){ TVIEW=v; lsSet('tview',v); drawTasks(); }
 function drawTasks(){
+  if(!TASKS||!$('tbody')) return;
   var r=TASKS, who=TVIEW==='me'?me():TVIEW;
   if(TVIEW==='me'&&!me()){ $('tbody').innerHTML='<div class="alert wn">Select your name in 👤 (top right) to see your tasks.</div>'; }
   var list=r.pending.filter(function(t){ return TVIEW==='all'||t.who===who; });
@@ -281,8 +297,8 @@ function pgEnq(){
     '<th>Items &amp; Stock</th><th>FMS — current step</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="14" class="muted">Loading…</td></tr></tbody></table></div>'+
     '<div id="enqMore"></div></div>';
   var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
-  if(DATA.enq) drawEnq();
-  api('getEnquiries',[],function(r){ DATA.enq=r.rows; drawEnq(); },null,true);
+  if(kept('enq')) drawEnq();
+  api('getEnquiries',[],function(r){ keep('enq',r.rows); drawEnq(); },null,true);
 }
 function efSet(){ EF={s:$('efS').value,st:$('efSt').value,q:$('efQ').value.trim().toLowerCase(),d:$('efD').value}; lsSet('ef',EF); SHOW=150; drawEnq(); }
 function drawEnq(){
@@ -365,7 +381,11 @@ function pgOrders(type,find){
   OQ=OQ.toLowerCase();
   loadOrders();
 }
-function loadOrders(){ var type=PAGE; api('getOrders',[type,$('oDel')&&$('oDel').checked],function(r){ if(PAGE!==type) return; DATA.orders=r.rows; drawOrders(); },null,true); }
+function loadOrders(){
+  var type=PAGE, all=$('oDel')&&$('oDel').checked, k='ord_'+type+(all?'_all':'');
+  if(kept(k)){ DATA.orders=DATA[k]; drawOrders(); }
+  api('getOrders',[type,all],function(r){ keep(k,r.rows); if(PAGE!==type) return; DATA.orders=r.rows; drawOrders(); },null,true);
+}
 function drawOrders(){
   var rows=(DATA.orders||[]).filter(function(o){ return !OQ||(o.orderNo+' '+o.enqNo+' '+o.customer+' '+o.phone).toLowerCase().indexOf(OQ)>=0; });
   if(!rows.length){ $('oBody').innerHTML='<tr><td colspan="13" class="muted">No orders</td></tr>'; return; }
@@ -411,7 +431,8 @@ function pgAcc(){
   $('app').innerHTML=head('Accounts')+'<div id="accSum"></div><div class="card"><div class="bar"><input id="aQ" placeholder="🔍 Search customer / Enq / Order…" value="'+esc(AQ)+'" style="flex:1">'+
     '<select id="aF" onchange="drawAcc()"><option value="active">Active orders</option><option value="due">Balance due</option><option value="all">All orders</option></select></div><div id="accList" class="muted">Loading…</div></div>';
   var t; $('aQ').oninput=function(){ clearTimeout(t); t=setTimeout(function(){ AQ=$('aQ').value.trim().toLowerCase(); drawAcc(); },250); };
-  api('getAccounts',[],function(r){ DATA.acc=r.rows; drawAcc(); },null,true);
+  if(kept('acc')) drawAcc();
+  api('getAccounts',[],function(r){ keep('acc',r.rows); if(PAGE==='acc') drawAcc(); },null,true);
 }
 function drawAcc(){
   var all=DATA.acc||[], f=$('aF')?$('aF').value:'active';
@@ -434,7 +455,8 @@ function drawAcc(){
 function pgSales(){
   $('app').innerHTML=head('Sales Data — Delivered Orders')+'<div class="card"><div class="bar"><input id="sQ" placeholder="🔍 Search…" style="flex:1"></div><div id="sList" class="muted">Loading…</div></div>';
   var t; $('sQ').oninput=function(){ clearTimeout(t); t=setTimeout(drawSales,250); };
-  api('getSales',[],function(r){ DATA.sales=r.rows; drawSales(); },null,true);
+  if(kept('sales')) drawSales();
+  api('getSales',[],function(r){ keep('sales',r.rows); if(PAGE==='sales') drawSales(); },null,true);
 }
 function drawSales(){
   var q=($('sQ').value||'').trim().toLowerCase();
