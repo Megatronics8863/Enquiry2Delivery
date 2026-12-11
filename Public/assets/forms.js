@@ -41,21 +41,22 @@ function openEnquiryForm(enqNo,data){
   if(enqNo&&!data){ api('getEnquiry',[enqNo],function(r){ openEnquiryForm(enqNo,{e:r.enq,items:r.items}); },null,true); return; }
   var e=(data&&data.e)||{}, L=B.lists, staff=staffNames(), mine=me();
   openModal('<div class="mh"><h2>'+(enqNo?'✏️ Edit Enquiry '+esc(enqNo):'📋 New Enquiry')+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-    '<div style="display:flex;gap:14px;flex-wrap:wrap"><div style="flex:3;min-width:300px">'+
+    '<div>'+
     '<div class="sec">A. Customer Details</div><div class="fg">'+
       '<div class="f"><label>Customer Name <span class="req">*</span></label><input id="eName" maxlength="120" value="'+esc(e.customer||'')+'"></div>'+
       '<div class="f"><label>Phone Number <span class="req">*</span></label><input id="ePhone" maxlength="20" inputmode="tel" value="'+esc(e.phone||'')+'"></div>'+
       '<div class="f"><label>Place</label><input id="ePlace" maxlength="120" value="'+esc(e.place||'')+'"></div>'+
       '<div class="f"><label>Sales Platform <span class="req">*</span></label><select id="ePlat">'+opts(L.platforms,e.platform,'— Select —')+'</select></div></div>'+
+    '<div id="custHist" style="display:none"></div>'+
     '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Total (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div><div id="itGrand" class="r" style="margin-top:6px"></div>'+
       '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button>'+
     '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
-      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':mine),'— Select —')+'</select></div>'+
+      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':(mine||(staff.indexOf('Subiya')>=0?'Subiya':staff[0]||''))),'— Select —')+'</select></div>'+
       '<div class="f"><label>Lead Priority</label><select id="ePrio">'+opts(L.priorities,e.priority,'— Select —')+'</select></div>'+
       '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':(staff.indexOf('Subiya')>=0?'Subiya':mine)),'— Select —')+'</select></div>'+
       '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
     '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="eSave">'+(enqNo?'Save Changes':'Save Enquiry')+'</button></div>'+
-    '</div><div id="custHist" style="flex:2;min-width:260px;display:none"></div></div>','');
+    '</div>','');
   ((data&&data.items)||[{product:'',qty:1,amount:''}]).forEach(addItem);
   if(!enqNo) $('ePhone').addEventListener('blur',function(){ custHistory(this.value); });
   $('eSave').onclick=function(){
