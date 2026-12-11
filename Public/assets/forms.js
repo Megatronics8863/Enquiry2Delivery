@@ -183,7 +183,11 @@ function qCalc(){
   $('qTot').textContent=rs(t);
 }
 function qItems(){ var out=[]; $('qBody').querySelectorAll('tr').forEach(function(tr){ var p=tr.querySelector('.qp').value.trim(); if(p) out.push({product:p,qty:tr.querySelector('.qq').value,gst:tr.querySelector('.qg').value,rate:tr.querySelector('.qr').value}); }); return out; }
-function applyTpl(id){ var t=B.templates.filter(function(x){ return String(x.id)===String(id); })[0]; if(!t) return; if(!confirm('Replace the lines with template "'+t.name+'"?')) return; $('qBody').innerHTML=''; t.items.forEach(qAdd); }
+function applyTpl(id){
+  var t=B.templates.filter(function(x){ return String(x.id)===String(id); })[0]; if(!t) return;
+  if(!confirm('Replace the lines with template "'+t.name+'"?')){ $('qTpl').value=''; return; }
+  $('qBody').innerHTML=''; t.items.forEach(qAdd); toast('Template "'+t.name+'" loaded — check rates and press Save','ok');
+}
 /** Print / Save as PDF: a clean copy of the quotation without input boxes. */
 function printQuote(){
   var box=$('qBox').cloneNode(true);
