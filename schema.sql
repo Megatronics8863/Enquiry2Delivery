@@ -43,6 +43,7 @@ create table if not exists mgx.products (
 
 create table if not exists mgx.quote_templates (
   id bigserial primary key, name text not null, items jsonb not null default '[]'::jsonb,
+  source text not null default 'manual',      -- 'sheet' (Google Sheet) or 'manual' (typed in Setup)
   active boolean not null default true,
   created_at timestamptz not null default now(), updated_at timestamptz not null default now(), updated_by text not null default ''
 );
@@ -75,7 +76,8 @@ create index if not exists enq_items_idx on mgx.enquiry_items (enq_no);
 create table if not exists mgx.quotations (
   id bigserial primary key, quote_no text not null unique, enq_no text not null,
   items jsonb not null default '[]'::jsonb, total numeric not null default 0,
-  created_at timestamptz not null default now(), created_by text not null default ''
+  created_at timestamptz not null default now(), created_by text not null default '',
+  sales_head text not null default ''
 );
 create index if not exists quot_enq_idx on mgx.quotations (enq_no);
 
@@ -126,8 +128,21 @@ create table if not exists mgx.wa_log (
   ref_no text not null default '', kind text not null, to_phone text not null default '', sent_by text not null default ''
 );
 
+-- Customer calls from Nodzo (one row per call, append-only). enq_no = the enquiry this caller belongs to.
+create table if not exists mgx.calls (
+  call_id text primary key, call_at timestamptz not null, phone text not null, customer_name text not null default '',
+  agent text not null default '', staff text not null default '',
+  direction text not null default '',          -- missed / inbound / outbound / no_answer
+  duration_sec int not null default 0, call_status text not null default '', call_type text not null default '',
+  ai_score text not null default '', lead_score text not null default '', sentiment text not null default '', summary text not null default '',
+  enq_no text not null default '', imported_at timestamptz not null default now()
+);
+create index if not exists calls_phone_idx on mgx.calls (phone);
+create index if not exists calls_enq_idx on mgx.calls (enq_no);
+create index if not exists calls_at_idx on mgx.calls (call_at);
+
 -- ── FMS ───────────────────────────────────────────────────────────────
--- Steps of each flow: ENQ (enquiry), REG (regular order), PKG (package order), CRM (after delivery)
+-- Steps of each flow: ENQ (enquiry), REG (regular order), PKG (package order), CRM (after delivery), CALL (missed call)
 create table if not exists mgx.fms_steps (
   flow text not null, step_no int not null check (step_no between 1 and 20),
   what text not null, who text not null, when_val numeric not null default 0, unit text not null default 'Hours',
@@ -195,13 +210,13 @@ declare t text;
 begin
   foreach t in array array['settings','staff','holidays','products','quote_templates','enquiries','enquiry_items',
                            'quotations','followups','orders','order_items','payments','wa_log','fms_steps',
-                           'events','tasks','setup_history','history','action_log'] loop
+                           'events','tasks','setup_history','history','action_log','calls'] loop
     execute format('drop trigger if exists no_delete on mgx.%I', t);
     execute format('create trigger no_delete before delete on mgx.%I for each row execute function mgx.block_delete()', t);
     execute format('drop trigger if exists no_truncate on mgx.%I', t);
     execute format('create trigger no_truncate before truncate on mgx.%I for each statement execute function mgx.block_delete()', t);
   end loop;
-  foreach t in array array['quotations','followups','payments','wa_log','events','setup_history','history','action_log'] loop
+  foreach t in array array['quotations','followups','payments','wa_log','events','setup_history','history','action_log','calls'] loop
     execute format('drop trigger if exists no_update on mgx.%I', t);
     execute format('create trigger no_update before update on mgx.%I for each row execute function mgx.block_update()', t);
   end loop;
