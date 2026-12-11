@@ -68,9 +68,9 @@ function stepMove(i,d){ var j=i+d; if(j<0||j>=ED.steps.length) return; var t=ED.
 
 // ── Staff ─────────────────────────────────────────────────────────────
 function setStaff(){
-  var rows=(B.staff||[]).map(function(s){ return {name:s.name,phone:s.phone,active:s.active}; });
+  var rows=(B.staff||[]).map(function(s){ return {name:s.name,orig:s.name,phone:s.phone,active:s.active}; });
   var draw=function(){
-    $('sBody').innerHTML='<div class="alert info">Everyone who uses the app or does an FMS step. The WhatsApp number is used for task messages. People are never deleted — untick “Active” for someone who left.</div>'+
+    $('sBody').innerHTML='<div class="alert info">Everyone who uses the app or does an FMS step. The WhatsApp number is used for task messages. People are never deleted — untick “Active” for someone who left. <b>To rename someone</b> (e.g. Subiya → Office Subiya) just change the name and Save — all their enquiries, orders, tasks and FMS steps move to the new name.</div>'+
       '<div class="tw"><table><tr><th>#</th><th>Name</th><th>WhatsApp (10 digits)</th><th>Active</th></tr>'+
       rows.map(function(s,i){ return '<tr><td>'+(i+1)+'</td><td><input data-i="'+i+'" data-k="name" maxlength="60" value="'+esc(s.name)+'"></td><td><input data-i="'+i+'" data-k="phone" maxlength="15" inputmode="tel" value="'+esc(s.phone)+'"></td>'+
         '<td><input type="checkbox" data-i="'+i+'" data-k="active"'+(s.active?' checked':'')+'></td></tr>'; }).join('')+'</table></div>'+
@@ -179,7 +179,7 @@ function setNodzo(){
     '<div class="fg"><div class="f full"><label>Nodzo sheet link</label><input id="nzU" value="'+esc(s.nz_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"></div>'+
     col('nzD','Date & Time column',s.nz_date_col)+col('nzA','Agent Name column',s.nz_agent_col)+col('nzP','Customer Phone column',s.nz_phone_col)+col('nzN','Customer Name column',s.nz_name_col)+
     col('nzR','Direction column',s.nz_dir_col)+col('nzT','Duration column',s.nz_dur_col)+col('nzS','Summary column',s.nz_sum_col)+col('nzI','Call ID column',s.nz_id_col)+'</div>'+
-    '<div class="fg" style="margin-top:10px"><div class="f"><label>Agent names → staff (e.g. OFFICE=Subiya)</label><input id="nzM" value="'+esc(s.nz_agent_map)+'"></div>'+
+    '<div class="fg" style="margin-top:10px"><div class="f"><label>Agent names → staff (e.g. OFFICE=Office Subiya)</label><input id="nzM" value="'+esc(s.nz_agent_map)+'"></div>'+
     '<div class="f"><label>Unknown agent → staff</label><select id="nzF">'+opts(staff,s.nz_default_staff)+'</select></div>'+
     '<div class="f"><label>Sales Platform for call enquiries</label><select id="nzL">'+opts(B.lists.platforms,s.nz_platform)+'</select></div>'+
     '<div class="f"><label>New enquiry if the last one had no activity for more than … days</label><input id="nzW" type="number" min="0" max="365" value="'+esc(s.nz_new_days||30)+'"></div>'+
