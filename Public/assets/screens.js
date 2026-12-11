@@ -40,8 +40,9 @@ $('mbg2').addEventListener('mousedown',function(e){ if(e.target.id==='mbg2') clo
 /**
  * Call the server: POST /api/<fn> with the arguments.
  * onOk(res) runs only on success. A ✔ / ✖ message is shown for every action.
+ * noWa = true → do not offer the "send task on WhatsApp" pop-up after this action.
  */
-function api(fn,args,onOk,btn,quiet){
+function api(fn,args,onOk,btn,quiet,noWa){
   if(btn){ if(btn.disabled) return; btn.disabled=true; btn._t=btn.innerHTML; btn.innerHTML='Saving…'; }
   var slow=setTimeout(function(){ toast('Server is waking up — please wait (up to 1 minute)…','info'); },6000);
   var done=function(){ clearTimeout(slow); if(btn){ btn.disabled=false; btn.innerHTML=btn._t; } };
@@ -55,7 +56,7 @@ function api(fn,args,onOk,btn,quiet){
       if(!res||!res.success){ toast((res&&res.error)||'Something went wrong','err'); return; }
       if(res.message&&!quiet) toast(res.message,'ok');
       if(onOk){ try{ onOk(res); }catch(e){ console.error(e); toast('Saved, but the screen could not update — press ↻ Refresh','err'); } }
-      if(res.wa&&res.wa.length) setTimeout(function(){ askWa(res.wa.slice()); },300);
+      if(res.wa&&res.wa.length&&!noWa) setTimeout(function(){ askWa(res.wa.slice()); },300);
     })
     .catch(function(e){ clearTimeout(stop); done(); toast(e&&e.name==='AbortError'?'Server did not answer — check internet and try again':'No connection — try again','err'); });
 }
