@@ -12,10 +12,10 @@ function pgSetup(){
     $('pinGo').onclick=go2; $('pinIn').onkeydown=function(e){ if(e.key==='Enter') go2(); }; $('pinIn').focus();
     return;
   }
-  var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['nodzo','📞 Nodzo Calls'],['pin','🔑 Admin PIN']];
+  var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['nodzo','📞 Nodzo Calls'],['imp','📥 Import old data'],['pin','🔑 Admin PIN']];
   $('app').innerHTML=head('Setup','<button class="btn l s" onclick="PIN=\'\';pgSetup()">🔒 Lock</button>')+
     '<div class="tabs">'+tabs.map(function(t){ return '<button class="'+(STAB===t[0]?'on':'')+'" onclick="STAB=\''+t[0]+'\';lsSet(\'stab\',STAB);pgSetup()">'+t[1]+'</button>'; }).join('')+'</div><div id="sBody" class="card"></div>';
-  ({steps:setSteps,staff:setStaff,company:setCompany,hours:setHours,tpl:setTpl,ims:setIms,nodzo:setNodzo,pin:setPin}[STAB]||setSteps)();
+  ({steps:setSteps,staff:setStaff,company:setCompany,hours:setHours,tpl:setTpl,ims:setIms,nodzo:setNodzo,imp:setImport,pin:setPin}[STAB]||setSteps)();
 }
 /** Reload start-up data after a Setup save. */
 function rebootSetup(){ api('getBoot',[],function(r){ B=r; lsSet('boot',r); fillMe(); pgSetup(); },null,true); }
@@ -211,5 +211,52 @@ function setIms(){
     var list=$('prodTxt').value.split('\n').map(function(l){ var p=l.split(/\t|\|/).map(function(x){ return x.trim(); }); return p[0]?{name:p[0],stock:p[1]||0,sku:p[2]||''}:null; }).filter(Boolean);
     if(!list.length) return toast('Type at least one product','err');
     api('saveProducts',[PIN,list,me()||'Admin'],function(){ $('prodTxt').value=''; loadProducts(); },this);
+  };
+}
+
+// ── Import old data (one time) from the old Google Sheet ────────────────
+function setImport(){
+  var st=B.settings, f=function(id,label,v,ph){ return '<div class="f full"><label>'+label+'</label><input id="'+id+'" value="'+esc(v||'')+'" placeholder="'+esc(ph||'')+'"></div>'; };
+  $('sBody').innerHTML='<div class="alert info"><b>One-time import of your old Google Sheet.</b> The app reads the tabs <b>Enquiry to Order, Quotations, Order to Delivery (Regular), Order to Delivery (Package), Sales data</b> — it never changes the sheet. '+
+    'First press <b>Preview</b> (nothing is saved), check the numbers, then press <b>Import</b>. Anything already in the app is skipped, so you can press Import again safely. '+
+    'Old numbers are kept (ENQ-0784); old orders become OLD-REG-0001 / OLD-PKG-0001 / OLD-SAL-0001 and old quotations OLD-QT316.</div>'+
+    '<div class="alert wn"><b>FMS:</b> old enquiries still open from the <b>last 30 days</b> get Enquiry FMS steps (deadline from today). Old orders not yet delivered get their Order FMS from the stage they reached. Everything else is history only. '+
+    'If a customer also has a new enquiry (e.g. from Nodzo calls) both are kept and linked with a note.</div>'+
+    '<div class="fg">'+f('imU','Old sheet link (Share → Anyone with the link → Viewer)',st.imp_url,'https://docs.google.com/spreadsheets/d/…')+'</div>'+
+    '<details style="margin:8px 0"><summary class="lnk">Optional: link of each tab (only if Preview shows a tab as empty — open the tab and copy the link with #gid=…)</summary><div class="fg" style="margin-top:8px">'+
+      f('imE','Enquiry to Order tab',st.imp_enq_url)+f('imQ','Quotations tab',st.imp_quotes_url)+f('imR','Order to Delivery (Regular) tab',st.imp_reg_url)+
+      f('imP','Order to Delivery (Package) tab',st.imp_pkg_url)+f('imS','Sales data tab',st.imp_sales_url)+'</div></details>'+
+    '<p class="small">Last import: <b id="imLast">'+esc(st.imp_last_result||'never')+'</b></p>'+
+    '<div class="acts"><button class="btn l" id="imChk">↻ Check progress</button><button class="btn l" id="imSave">💾 Save link</button><button class="btn p" id="imPrev">🔍 Preview</button><button class="btn g" id="imRun" disabled>📥 Import</button></div>'+
+    '<div id="imOut"></div>';
+  var links=function(){ return {url:$('imU').value,enq:$('imE').value,quotes:$('imQ').value,reg:$('imR').value,pkg:$('imP').value,sales:$('imS').value}; };
+  $('imSave').onclick=function(){ api('saveImportLinks',[PIN,links(),me()||'Admin'],function(){ api('getBoot',[],function(r){ B=r; lsSet('boot',r); },null,true); },this); };
+  $('imChk').onclick=function(){ api('getBoot',[],function(r){ B=r; lsSet('boot',r); $('imLast').textContent=r.settings.imp_last_result||'never'; toast('Updated','ok'); },this,true); };
+  $('imPrev').onclick=function(){
+    var btn=this;
+    api('saveImportLinks',[PIN,links(),me()||'Admin'],function(){
+      $('imOut').innerHTML='<div class="alert info">Reading the old sheet… (can take up to a minute)</div>';
+      api('importPreview',[PIN],function(r){
+        var p=r.preview, e=p.enquiries, o=p.orders, q=p.quotations;
+        var row=function(a,b){ return '<tr><td>'+a+'</td><td><b>'+b+'</b></td></tr>'; };
+        $('imOut').innerHTML='<div class="sec">🔍 Preview — nothing saved yet</div><div class="tw"><table>'+
+          row('Rows read: Enquiry to Order / Quotations / Regular / Package / Sales data',p.rows.enq+' / '+p.rows.quotes+' / '+p.rows.reg+' / '+p.rows.pkg+' / '+p.rows.sales)+
+          row('Enquiries to import (already in app: '+e.already+')',e.new+' — '+Object.keys(e.byStatus).map(function(k){ return esc(k)+' '+e.byStatus[k]; }).join(', '))+
+          row('… with products / follow-ups',e.items+' products, '+e.followups+' follow-ups')+
+          row('… open from last 30 days → Enquiry FMS starts',e.open30)+
+          row('Quotations to import',q.new+' (of '+q.found+')')+
+          row('Orders to import',o.new+' — Regular '+o.regular+', Package '+o.package+' ('+o.open+' not delivered → Order FMS)')+
+          row('Sales data rows skipped (same enquiry already has an order)',p.salesSkipped)+
+          row('Total billed / received in imported orders',rs(o.total)+' / '+rs(o.paid))+'</table></div>'+
+          (p.sample.length?'<div class="sec">Example rows</div><div class="tw"><table><tr><th>No.</th><th>Date</th><th>Customer</th><th>Phone</th><th>Status</th><th>Products</th><th>Follow-ups</th></tr>'+
+            p.sample.map(function(x){ return '<tr><td>'+esc(x.no)+'</td><td>'+esc(x.date)+'</td><td>'+esc(x.customer)+'</td><td>'+esc(x.phone)+'</td><td>'+esc(x.status)+'</td><td class="small">'+esc(x.items)+'</td><td>'+x.fus+'</td></tr>'; }).join('')+'</table></div>':'')+
+          (p.problemCount?'<div class="sec red">⚠ '+p.problemCount+' rows with problems (they are skipped or fixed as shown)</div><div class="small">'+p.problems.map(esc).join('<br>')+'</div>':'<div class="alert info">No problems found.</div>');
+        $('imRun').disabled=!(e.new||o.new||q.new);
+      },btn);
+    },btn);
+  };
+  $('imRun').onclick=function(){
+    if(!confirm('Import the old data now? It is saved in batches and can be run again safely (nothing is doubled).')) return;
+    api('importRun',[PIN,me()||'Admin'],function(r){ $('imOut').innerHTML='<div class="alert info">'+esc(r.message)+'</div>'; DATA={}; $('imChk').click(); },this);
   };
 }
