@@ -100,6 +100,7 @@ const DEFAULT_SETTINGS = {
   nz_url: '', nz_date_col: 'A', nz_agent_col: 'C', nz_phone_col: 'E', nz_name_col: 'F', nz_dir_col: 'G', nz_dur_col: 'H',
   nz_status_col: 'I', nz_type_col: 'J', nz_ai_col: 'K', nz_lead_col: 'L', nz_sent_col: 'M', nz_sum_col: 'N', nz_id_col: 'O',
   nz_agent_map: 'OFFICE=Subiya', nz_default_staff: 'Subiya', nz_platform: 'Phone', nz_ignore: '', nz_since: '', nz_last_result: '', nz_new_days: '30',
+  imp_url: '', imp_enq_url: '', imp_quotes_url: '', imp_reg_url: '', imp_pkg_url: '', imp_sales_url: '', imp_last_result: '',
   tpl_url: '', tpl_name_col: 'A', tpl_product_col: 'C', tpl_qty_col: 'D', tpl_rate_col: 'E', tpl_note_col: 'F', tpl_last_result: '',
   ask_wa_next: 'Yes',
   admin_pin_hash: ''
