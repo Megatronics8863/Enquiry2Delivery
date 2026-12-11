@@ -138,15 +138,15 @@ function checkEnquiry(p, b) {
     platform: txt(p.platform, 40), staff: txt(p.staff, 60), priority: txt(p.priority, 20),
     notes: txt(p.notes, 1000), addedBy: txt(p.addedBy, 60)
   };
+  // Must fill: Customer Name, Mobile, Sales Platform, Staff Who Attended, Added By. (Place, items, priority, notes are optional.)
   if (!e.customer) return fail('Customer Name is required.');
   if (!e.phone) return fail('Phone Number must be a 10-digit mobile number.');
-  if (!e.place) return fail('Place is required.');
   if (!e.platform) return fail('Sales Platform is required.');
   if (L.listOf(b.st.platforms).indexOf(e.platform) < 0) return fail('Choose a Sales Platform from the list.');
   if (e.priority && L.listOf(b.st.priorities).indexOf(e.priority) < 0) return fail('Choose a Lead Priority from the list.');
   if (!e.staff || !b.staff.some((s) => s.name === e.staff)) return fail('Choose "Staff Who Attended" from the list.');
   if (!e.addedBy || !b.staff.some((s) => s.name === e.addedBy)) return fail('Choose "Added By" from the list.');
-  const it = cleanItems(p.items, { required: true }); if (!it.ok) return fail(it.error);
+  const it = cleanItems(p.items, { required: false }); if (!it.ok) return fail(it.error);
   return { success: true, e, items: it.items };
 }
 
@@ -338,14 +338,15 @@ function getQuoteData(ctx, enqNo) {
     enqNo = txt(enqNo, 30).toUpperCase();
     const e = (await db.query('select * from mgx.enquiries where enq_no=$1', [enqNo])).rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
-    const last = (await db.query('select quote_no, items, total, created_at from mgx.quotations where enq_no=$1 order by id desc limit 1', [enqNo])).rows[0];
+    const last = (await db.query('select quote_no, items, total, created_at, sales_head from mgx.quotations where enq_no=$1 order by id desc limit 1', [enqNo])).rows[0];
     const items = (await db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])).rows
       .map((r) => ({ product: r.product, qty: Number(r.qty), rate: Number(r.amount), gst: 18, notes: r.notes, stock: stockOf(sm, r.product) }));
-    return { success: true, enq: { enqNo: e.enq_no, customer: e.customer, phone: e.phone, place: e.place, status: e.status },
-             items: last ? last.items : items, lastQuote: last ? { quoteNo: last.quote_no, total: Number(last.total), at: L.fmtDate(L.toMs(last.created_at)) } : null };
+    return { success: true, enq: { enqNo: e.enq_no, customer: e.customer, phone: e.phone, place: e.place, status: e.status, staff: e.staff },
+             items: last ? last.items : items,
+             lastQuote: last ? { quoteNo: last.quote_no, total: Number(last.total), at: L.fmtDate(L.toMs(last.created_at)), salesHead: last.sales_head } : null };
   });
 }
-function saveQuotation(ctx, enqNo, items, user) {
+function saveQuotation(ctx, enqNo, items, user, salesHead) {
   return save(async (db) => {
     const b = await base(db);
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
@@ -354,10 +355,12 @@ function saveQuotation(ctx, enqNo, items, user) {
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
     if (e.status === 'Lost Customer') return fail(enqNo + ' is marked Lost. Change the status first.');
     const c = cleanItems(items, { required: true }); if (!c.ok) return fail(c.error);
+    const head = txt(salesHead, 60);
+    if (head && !b.staff.some((x) => x.name === head)) return fail('Choose the Sales Head from the staff list.');
     const lines = c.items.map((i, k) => ({ sl: k + 1, product: i.product, qty: i.qty, gst: i.gst, rate: i.amount, net: L.money(i.qty * i.amount), notes: i.notes }));
     const total = L.money(lines.reduce((t, i) => t + i.net, 0));
     const quoteNo = await nextNo(db, b.st, 'QT');
-    await db.query('insert into mgx.quotations(quote_no, enq_no, items, total, created_by) values ($1,$2,$3,$4,$5)', [quoteNo, enqNo, JSON.stringify(lines), total, user]);
+    await db.query('insert into mgx.quotations(quote_no, enq_no, items, total, created_by, sales_head) values ($1,$2,$3,$4,$5,$6)', [quoteNo, enqNo, JSON.stringify(lines), total, user, head]);
     if (e.status === 'Enquiry') {
       await db.query("update mgx.enquiries set status='Quotation Sent', updated_at=now(), updated_by=$2 where enq_no=$1", [enqNo, user]);
       await L.hist(db, enqNo, 'status', e.status, 'Quotation Sent', user);
@@ -365,7 +368,7 @@ function saveQuotation(ctx, enqNo, items, user) {
     await E.event(db, enqNo, 'QUOTE', user);
     const wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
     await L.log(db, ctx, 'QUOTATION', quoteNo + ' | ' + enqNo + ' | Rs ' + total, user);
-    return { success: true, quoteNo, total, date: L.fmtDate(L.nowMs()), message: 'Quotation ' + quoteNo + ' saved (₹' + total + ').', wa };
+    return { success: true, quoteNo, total, salesHead: head, date: L.fmtDate(L.nowMs()), message: 'Quotation ' + quoteNo + ' saved (₹' + total + ').', wa };
   });
 }
 
@@ -1027,6 +1030,8 @@ function saveProducts(ctx, pin, list, user) {
 /** First start: example staff + FMS steps (only when the tables are empty). */
 async function seed() {
   return withTx(async (db) => {
+    // v3.1: Sales Head on quotations (added safely, nothing removed)
+    await db.query("alter table mgx.quotations add column if not exists sales_head text not null default ''");
     const done = (await db.query("select value from mgx.settings where key='seeded'")).rows[0];
     if (done) return { success: true };
     if (!(await db.query('select 1 from mgx.staff limit 1')).rowCount) {
