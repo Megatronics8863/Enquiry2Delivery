@@ -9,12 +9,25 @@ function itemRowHtml(it){
   it=it||{product:'',qty:1,amount:'',notes:''};
   return '<tr><td class="sl"></td><td><input class="ip" list="prodList" maxlength="200" value="'+esc(it.product)+'" placeholder="Product name" style="width:100%;min-width:200px" oninput="itemStock(this)"></td>'+
     '<td><input class="iq n" type="number" min="0" step="any" value="'+esc(it.qty)+'"></td><td><input class="ia" type="number" min="0" step="any" value="'+esc(it.amount)+'" style="width:110px"></td>'+
-    '<td class="is">'+stockBadge(it.product)+'</td><td><input class="in" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes"></td>'+
+    '<td class="it r nowrap"><b></b></td><td class="is">'+stockBadge(it.product)+'</td><td><input class="in" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes"></td>'+
     '<td><button type="button" class="btn r s" onclick="this.closest(\'tr\').remove();renum()">✕</button></td></tr>';
 }
+/** Total = Qty × Amount for every line, and the grand total under the table. */
+function itemTotals(){
+  var g=0, q=0;
+  document.querySelectorAll('#itBody tr').forEach(function(tr){
+    var n=(parseFloat(tr.querySelector('.iq').value)||0)*(parseFloat(tr.querySelector('.ia').value)||0); g+=n; q+=parseFloat(tr.querySelector('.iq').value)||0;
+    tr.querySelector('.it b').textContent=n?rs(n):'—';
+  });
+  var el=$('itGrand'); if(el) el.innerHTML='Total Qty: <b>'+fmt(q)+'</b> &nbsp; · &nbsp; Total Amount: <b class="green">'+rs(g)+'</b>';
+}
 function itemStock(inp){ inp.closest('tr').querySelector('.is').innerHTML=stockBadge(inp.value); }
-function renum(){ document.querySelectorAll('#itBody tr').forEach(function(tr,i){ tr.querySelector('.sl').textContent=i+1; }); }
-function addItem(it){ $('itBody').insertAdjacentHTML('beforeend',itemRowHtml(it)); renum(); }
+function renum(){ document.querySelectorAll('#itBody tr').forEach(function(tr,i){ tr.querySelector('.sl').textContent=i+1; }); itemTotals(); }
+function addItem(it){
+  $('itBody').insertAdjacentHTML('beforeend',itemRowHtml(it));
+  var tr=$('itBody').lastElementChild; tr.querySelector('.iq').addEventListener('input',itemTotals); tr.querySelector('.ia').addEventListener('input',itemTotals);
+  renum();
+}
 function readItems(){
   var out=[];
   document.querySelectorAll('#itBody tr').forEach(function(tr){
@@ -32,14 +45,14 @@ function openEnquiryForm(enqNo,data){
     '<div class="sec">A. Customer Details</div><div class="fg">'+
       '<div class="f"><label>Customer Name <span class="req">*</span></label><input id="eName" maxlength="120" value="'+esc(e.customer||'')+'"></div>'+
       '<div class="f"><label>Phone Number <span class="req">*</span></label><input id="ePhone" maxlength="20" inputmode="tel" value="'+esc(e.phone||'')+'"></div>'+
-      '<div class="f"><label>Place <span class="req">*</span></label><input id="ePlace" maxlength="120" value="'+esc(e.place||'')+'"></div>'+
+      '<div class="f"><label>Place</label><input id="ePlace" maxlength="120" value="'+esc(e.place||'')+'"></div>'+
       '<div class="f"><label>Sales Platform <span class="req">*</span></label><select id="ePlat">'+opts(L.platforms,e.platform,'— Select —')+'</select></div></div>'+
-    '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div>'+
+    '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Total (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div><div id="itGrand" class="r" style="margin-top:6px"></div>'+
       '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button>'+
     '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
       '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':mine),'— Select —')+'</select></div>'+
       '<div class="f"><label>Lead Priority</label><select id="ePrio">'+opts(L.priorities,e.priority,'— Select —')+'</select></div>'+
-      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':mine),'— Select —')+'</select></div>'+
+      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':(staff.indexOf('Subiya')>=0?'Subiya':mine)),'— Select —')+'</select></div>'+
       '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
     '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="eSave">'+(enqNo?'Save Changes':'Save Enquiry')+'</button></div>'+
     '</div><div id="custHist" style="flex:2;min-width:260px;display:none"></div></div>','');
@@ -51,9 +64,11 @@ function openEnquiryForm(enqNo,data){
            priority:$('ePrio').value,addedBy:$('eAdded').value,notes:$('eNotes').value,items:readItems()};
     if(!p.customer.trim()) return toast('Customer Name is required','err');
     if(String(p.phone).replace(/\D/g,'').length<10) return toast('Phone Number must be 10 digits','err');
-    if(!p.items.length) return toast('Add at least one product','err');
+    if(!p.platform) return toast('Choose the Sales Platform','err');
+    if(!p.staff) return toast('Choose Staff Who Attended','err');
+    if(!p.addedBy) return toast('Choose Added By','err');
     if(enqNo) api('updateEnquiry',[enqNo,p,me()],function(){ closeModal(); reload(); },this);
-    else api('saveEnquiry',[p,me()],function(r){ closeModal(); if(PAGE==='enq'||PAGE==='dash'||PAGE==='tasks') reload(); afterNewEnquiry(r.enqNo,p); },this);
+    else api('saveEnquiry',[p,me()],function(r){ closeModal(); if(PAGE==='enq'||PAGE==='dash'||PAGE==='tasks') reload(); },this);
   };
 }
 function custHistory(phone){
@@ -73,8 +88,8 @@ function afterNewEnquiry(no,p){
     (p.notes?'\n━━━━━━━━━━━━━━━━\nNotes: '+p.notes:'')+'\n━━━━━━━━━━━━━━━━\n_'+(B.settings.company_name||'Megatronics')+' Hubli_';
   setTimeout(function(){
     if($('mbg2').classList.contains('open')) return setTimeout(function(){ afterNewEnquiry(no,p); },800);   // wait for the task WhatsApp first
-    if(!pm) return;
-    openSmall('<div class="mh"><h2>✔ '+esc(no)+' saved</h2><button class="x" onclick="closeSmall()">✕</button></div><p>Send this enquiry to the Purchase Manager?</p><pre class="wa">'+esc(msg)+'</pre>'+
+    if(!pm) return toast('Add the Purchase Manager WhatsApp in Setup → Company & Lists','err');
+    openSmall('<div class="mh"><h2>📲 '+esc(no)+' → Purchase Manager</h2><button class="x" onclick="closeSmall()">✕</button></div><p>Send this enquiry to the Purchase Manager?</p><pre class="wa">'+esc(msg)+'</pre>'+
       '<div class="acts"><button class="btn l" onclick="closeSmall()">Done</button><button class="btn w" id="pmE">WA to PM</button></div>');
     $('pmE').onclick=function(){ openWa(pm,msg); api('logWa',[no,'PM_WA',waPhone(pm),me()],function(){ reload(); },null,true); closeSmall(); };
   },700);
@@ -139,7 +154,8 @@ function openQuote(no){
       '<div class="qbox" id="qBox"><div class="co">'+esc(s.company_name)+'</div><div class="addr">'+esc(s.company_address)+'</div>'+
       '<div class="meta"><b>GSTIN: '+esc(s.company_gstin)+'</b><b>MOB: '+esc(s.company_mobile)+'</b></div><div class="qt">QUOTATION</div>'+
       '<div class="to"><div><b>TO:</b><br><b>NAME:</b> '+esc(r.enq.customer)+'<br><b>ADDRESS:</b> '+esc(r.enq.place)+'<br><b>PHONE NO:</b> '+esc(r.enq.phone)+'</div>'+
-      '<div><b>QUOTE#:</b> <span id="qNo">'+esc(r.lastQuote?r.lastQuote.quoteNo:'— (not saved)')+'</span><br><b>DATE:</b> <span id="qDate">'+esc(B.today)+'</span><br><b>ENQ#:</b> '+esc(r.enq.enqNo)+'</div></div>'+
+      '<div><b>QUOTE#:</b> <span id="qNo">'+esc(r.lastQuote?r.lastQuote.quoteNo:'— (not saved)')+'</span><br><b>DATE:</b> <span id="qDate">'+esc(B.today)+'</span><br><b>ENQ#:</b> '+esc(r.enq.enqNo)+
+        ' &nbsp; <b>SALES HEAD:</b> <select id="qHead" class="qhead">'+opts(staffNames(),(r.lastQuote&&r.lastQuote.salesHead)||r.enq.staff,'—')+'</select></div></div>'+
       '<p>Dear Sir / Madam, Mentioned below are the prices for requested goods.</p>'+
       '<table class="qedit"><thead><tr><th>SL.NO</th><th>PARTICULARS</th><th>QTY</th><th>GST Rate</th><th>Rate</th><th>Net Value</th><th class="noprint"></th></tr></thead><tbody id="qBody"></tbody>'+
       '<tfoot><tr><td colspan="5" class="r"><b>TOTAL</b></td><td class="r"><b id="qTot"></b></td><td class="noprint"></td></tr></tfoot></table>'+
@@ -149,7 +165,7 @@ function openQuote(no){
       '<div class="sign">FOR '+esc(s.company_name)+'<br><br><br>(AUTHORISED SIGNATURE)</div></div>','md');
     (r.items||[]).forEach(qAdd); if(!(r.items||[]).length) qAdd();
     $('qSave').onclick=function(){
-      api('saveQuotation',[r.enq.enqNo,qItems(),me()],function(x){ $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
+      api('saveQuotation',[r.enq.enqNo,qItems(),me(),$('qHead').value],function(x){ $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
     };
   },null,true);
 }
@@ -172,6 +188,7 @@ function applyTpl(id){ var t=B.templates.filter(function(x){ return String(x.id)
 function printQuote(){
   var box=$('qBox').cloneNode(true);
   box.querySelectorAll('.noprint').forEach(function(n){ n.remove(); });
+  var hs=box.querySelector('.qhead'); if(hs) hs.parentNode.replaceChild(document.createTextNode($('qHead').value||'—'),hs);   // Sales Head as plain text
   box.querySelectorAll('tbody tr').forEach(function(tr){
     var v=function(c){ var el=tr.querySelector(c); return el?el.value:''; };
     tr.querySelector('.qp').parentNode.textContent=v('.qp'); tr.querySelector('.qq').parentNode.textContent=v('.qq');
@@ -252,12 +269,12 @@ function openAccount(orderNo){
       if(needMe()) return;
       if(!(parseFloat($('pA').value)>0)) return toast('Enter the amount','err');
       if(!$('pM').value) return toast('Choose the payment mode','err');
-      api('addPayment',[o.orderNo,{date:$('pD').value,amount:$('pA').value,mode:$('pM').value,remarks:$('pR').value},me()],function(){ openAccount(o.orderNo); if(PAGE!=='tasks') reload(); else refreshTaskCount(); },this);
+      api('addPayment',[o.orderNo,{date:$('pD').value,amount:$('pA').value,mode:$('pM').value,remarks:$('pR').value},me()],function(){ openAccount(o.orderNo); if(PAGE!=='tasks') reload(); else refreshTaskCount(); },this,false,true);   // no WhatsApp pop-up in Accounts
     };
   },null,true);
 }
 function accDelivered(){ if(needMe()) return; if(!confirm('Mark '+CUR.o.orderNo+' as Delivered? This can not be undone.')) return;
-  api('updateOrder',[CUR.o.orderNo,'status','Delivered',me()],function(){ openAccount(CUR.o.orderNo); reload(); }); }
+  api('updateOrder',[CUR.o.orderNo,'status','Delivered',me()],function(){ openAccount(CUR.o.orderNo); reload(); },null,false,true); }
 function billText(){
   var o=CUR.o, c=B.settings.company_name||'Megatronics';
   return 'Dear *'+o.customer+'*,\n\nHere is your payment summary from *'+c+', Hubli*:\n\n*Order:* '+o.orderNo+' ('+o.enqNo+')\n*Total Billed:* ₹'+fmt(o.total)+'\n*Received:* ₹'+fmt(CUR.paid)+'\n*Balance Due:* ₹'+fmt(CUR.bal)+
@@ -289,7 +306,7 @@ function editOrder(orderNo){
     openModal('<div class="mh"><h2>✏️ Edit Order '+esc(o.orderNo)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
       '<div class="fg"><div class="f"><label>Customer Name</label><input id="oN" maxlength="120" value="'+esc(o.customer)+'"></div><div class="f"><label>Phone</label><input id="oP" maxlength="20" value="'+esc(o.phone)+'"></div>'+
       '<div class="f"><label>Place</label><input id="oPl" maxlength="120" value="'+esc(o.place)+'"></div><div class="f"><label>Order Type</label><input value="'+esc(o.type)+'" readonly></div></div>'+
-      '<div class="sec">Products / Items</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div>'+
+      '<div class="sec">Products / Items</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Total (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div><div id="itGrand" class="r" style="margin-top:6px"></div>'+
       '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button><p class="small muted">Removed lines are kept in the history (never deleted).</p>'+
       '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="oSave">💾 Save Changes</button></div>','');
     o.items.forEach(function(i){ addItem({product:i.product,qty:i.qty,amount:i.amount,notes:''}); $('itBody').lastChild.setAttribute('data-id',i.id); });
