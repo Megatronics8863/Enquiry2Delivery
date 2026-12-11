@@ -69,7 +69,10 @@ const read = (fn) => withRead(fn);
 /** Settings, holidays, staff, FMS steps + calendar. Kept in memory (5 min, cleared by any Setup save). */
 async function base(db, fresh) {
   if (!fresh && BASE && BASE.until > L.nowMs()) return BASE.val;
-  const [st, hol, staff, steps] = await Promise.all([L.settings(db), L.holidays(db), L.staffList(db), E.loadSteps(db)]);
+  // side by side when reading (pool); one after another inside a save (a single connection)
+  const isPool = typeof db.totalCount === 'number';
+  const [st, hol, staff, steps] = isPool ? await Promise.all([L.settings(db), L.holidays(db), L.staffList(db), E.loadSteps(db)])
+    : [await L.settings(db), await L.holidays(db), await L.staffList(db), await E.loadSteps(db)];
   const val = { st, hol, staff, steps, cal: L.makeCalendar(st, hol) };
   if (!fresh) BASE = { val, until: L.nowMs() + 5 * 60000 };
   return val;
@@ -94,6 +97,7 @@ const stockOf = (m, name) => { const k = String(name || '').trim().toLowerCase()
 /** Check a list of product lines. Returns {ok, items, error}. */
 function cleanItems(items, opts) {
   opts = opts || {};
+  if (items === undefined || items === null) items = [];          // no products sent = empty list
   if (!Array.isArray(items)) return { ok: false, error: 'Items list is not valid.' };
   if (items.length > 100) return { ok: false, error: 'Max 100 items.' };
   const out = [];
@@ -1095,8 +1099,15 @@ function saveNodzo(ctx, pin, s, user) {
     return { success: true, message: 'Nodzo settings saved.' };
   });
 }
+/**
+ * "Read calls now": waits up to 25 s; if the sheet is big the reading continues in the
+ * background (progress shows in Setup → Nodzo Calls → Last read) and the page is free at once.
+ */
 function refreshCalls(ctx, user) {
-  return CALLS.syncCalls(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; });
+  const job = CALLS.syncCalls(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; }, (e) => ({ success: false, error: String(e && e.message || e) }));
+  const later = new Promise((res) => setTimeout(() => res({ success: true, background: true,
+    message: 'Many calls to read — continuing in the background. Press Refresh in a minute to see progress.' }), 25000));
+  return Promise.race([job, later]);
 }
 
 /** Quotation templates Google Sheet (link + column letters). */
