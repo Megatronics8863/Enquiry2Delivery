@@ -4,14 +4,17 @@
  *  NODZO CALL LOG → ENQUIRIES + MISSED-CALL FMS
  *
  *  Reads the Nodzo Google Sheet (shared "Anyone with the link → Viewer")
- *  every 10 minutes and when "↻ Read calls now" is pressed. Never writes
+ *  every minute and when "↻ Read calls now" is pressed. Calls can also be
+ *  pushed instantly to the "instant link" (/hook/nodzo/<secret>) by Nodzo,
+ *  Zapier, Make or a Google Sheet script — then they appear within seconds. Never writes
  *  to the sheet. Every call is stored once (mgx.calls, by Call ID).
  *
  *  Rules (as agreed):
  *   • One enquiry per customer phone number. All calls of that number are
- *     counted on it. A new enquiry is made only if the number has no
- *     enquiry yet, or its last enquiry is closed (Ordered / Delivered /
- *     Lost) and older than "nz_new_days" (default 30) days.
+ *     counted on it. A new enquiry is made if the number has no enquiry yet,
+ *     or nothing happened on its last enquiry (calls, follow-ups, changes) for
+ *     more than "nz_new_days" (default 30) days — e.g. an old imported customer
+ *     calling again. The new enquiry gets a note linking the earlier one.
  *   • Agent Name → "Staff Who Attended": OFFICE = Subiya (Setup → Nodzo,
  *     "Agent names"), other names are matched with the staff list.
  *   • Direction: missed = Missed call, inbound = Incoming, outbound =
@@ -32,6 +35,7 @@ const crypto = require('crypto');
 const L = require('./lib');
 const E = require('./engine');
 const IMS = require('./ims');
+const { oldDate } = require('./import');      // understands 23/11/2026, 10:35:47 · 23-Nov-2026 · 07:20 PM …
 const { withTx, withRead } = require('./db');
 
 const DIR_LABEL = { missed: 'Missed', inbound: 'Incoming', outbound: 'Outgoing', no_answer: 'No answer' };
@@ -77,10 +81,13 @@ function readCalls(text, st, staffNames) {
   const map = parseAgentMap(st.nz_agent_map);
   const lower = {}; staffNames.forEach((n) => { lower[n.toLowerCase()] = n; });
   const dflt = lower[String(st.nz_default_staff || '').toLowerCase()] || staffNames[0] || '';
-  const out = [], seen = {};
+  const out = [], seen = {}, skipped = { noPhone: 0, badDate: 0, badDateSample: '' };
   IMS.parseCsv(text).slice(1).forEach((r) => {
-    const phone = L.phone10(r[ci.phone]); if (!phone) return;
-    const ms = L.parseTs(String(r[ci.at] || '').replace(',', ' ').replace(/\s+/g, ' ').trim()); if (ms === null) return;
+    if (!r.some((x) => String(x || '').trim())) return;                       // empty row
+    const phone = L.phone10(r[ci.phone]); if (!phone) { skipped.noPhone++; return; }
+    const raw = String(r[ci.at] || '').trim();
+    const ms = L.parseTs(raw.replace(',', ' ').replace(/\s+/g, ' ').trim()) ?? oldDate(raw);
+    if (ms === null || ms === undefined) { skipped.badDate++; if (!skipped.badDateSample) skipped.badDateSample = raw.slice(0, 40); return; }
     const agent = L.txt(r[ci.agent], 60);
     const mapped = map[agent.toLowerCase()];
     const staff = (mapped && lower[mapped.toLowerCase()]) || lower[agent.toLowerCase()] || dflt;
@@ -92,7 +99,57 @@ function readCalls(text, st, staffNames) {
                status: L.txt(r[ci.status], 40), type: L.txt(r[ci.type], 40), ai: L.txt(r[ci.ai], 20), lead: L.txt(r[ci.lead], 20),
                sentiment: L.txt(r[ci.sent], 40), summary: L.txt(r[ci.sum], 2000) });
   });
-  return out.sort((a, b) => a.ms - b.ms);
+  out.sort((a, b) => a.ms - b.ms);
+  out.skipped = skipped;                                                      // why rows were not used (shown in "Last read")
+  return out;
+}
+/**
+ * Calls pushed to the instant link (JSON) → same call objects as readCalls().
+ * Accepts one call, a list, or {calls:[…]} / {data:…}. Field names are matched loosely,
+ * e.g. "Customer Phone" / customer_phone / phone, "Direction" / direction / call_direction.
+ */
+function fromPayload(body, st, staffNames) {
+  let arr = body;
+  if (arr && !Array.isArray(arr) && typeof arr === 'object') arr = arr.calls || arr.data || arr.records || arr.call || arr;
+  if (!Array.isArray(arr)) arr = [arr];
+  const map = parseAgentMap(st.nz_agent_map);
+  const lower = {}; staffNames.forEach((n) => { lower[n.toLowerCase()] = n; });
+  const dflt = lower[String(st.nz_default_staff || '').toLowerCase()] || staffNames[0] || '';
+  const out = [], seen = {}, skipped = { noPhone: 0, badDate: 0, badDateSample: '' };
+  arr.slice(0, 500).forEach((x) => {
+    if (!x || typeof x !== 'object') return;
+    const f = {}; Object.keys(x).forEach((k) => { f[String(k).toLowerCase().replace(/[^a-z0-9]/g, '')] = x[k]; });
+    const pick = (...names) => { for (const n of names) { const v = f[n]; if (v !== undefined && v !== null && String(v).trim() !== '') return v; } return ''; };
+    const phone = L.phone10(pick('customerphone', 'customernumber', 'phone', 'phonenumber', 'mobile', 'caller', 'callernumber', 'from', 'to', 'number'));
+    if (!phone) { skipped.noPhone++; return; }
+    const t = pick('datetimeist', 'datetime', 'date', 'timestamp', 'calltime', 'starttime', 'startedat', 'createdat', 'time');
+    let ms = null;
+    if (typeof t === 'number' || /^\d{10,13}$/.test(String(t))) { const n = Number(t); ms = n < 1e12 ? n * 1000 : n; }
+    else if (t) { const raw = String(t).trim(); ms = L.parseTs(raw.replace(',', ' ').replace(/\s+/g, ' ').trim()) ?? oldDate(raw); if (ms === null || ms === undefined) { const d = Date.parse(raw); ms = isNaN(d) ? null : d; } }
+    if (ms === null || ms === undefined) ms = L.nowMs();                         // no time sent → the time it arrived
+    const agent = L.txt(pick('agentname', 'agent', 'staff', 'user', 'agentemail'), 60);
+    const mapped = map[agent.toLowerCase()];
+    const staff = (mapped && lower[mapped.toLowerCase()]) || lower[agent.toLowerCase()] || dflt;
+    const direction = dirKey(pick('direction', 'calldirection', 'type', 'calltype'));
+    let id = L.txt(pick('callid', 'id', 'uuid', 'callsid'), 80);
+    if (!id) id = 'h' + crypto.createHash('sha1').update(ms + '|' + phone + '|' + agent + '|' + direction).digest('hex').slice(0, 24);
+    if (seen[id]) return; seen[id] = 1;
+    out.push({ id, ms, phone, name: L.txt(pick('customername', 'name', 'contactname', 'callername'), 120), agent, staff, direction,
+               duration: durSec(pick('duration', 'durationsec', 'durationseconds', 'callduration')), status: L.txt(pick('callstatus', 'status'), 40),
+               type: L.txt(pick('calltype'), 40), ai: L.txt(pick('aiscore'), 20), lead: L.txt(pick('leadscore'), 20),
+               sentiment: L.txt(pick('sentiment'), 40), summary: L.txt(pick('summary', 'callsummary', 'notes'), 2000) });
+  });
+  out.sort((a, b) => a.ms - b.ms);
+  out.skipped = skipped;
+  return out;
+}
+/** "skipped: 3 without phone, 2 date not understood (e.g. "…"), 5 own/ignored numbers" */
+function skipText(list, ignored) {
+  const k = (list && list.skipped) || {}, parts = [];
+  if (k.noPhone) parts.push(k.noPhone + ' without a 10-digit phone');
+  if (k.badDate) parts.push(k.badDate + ' date not understood (e.g. "' + k.badDateSample + '")');
+  if (ignored) parts.push(ignored + ' staff / owner / ignored numbers');
+  return parts.length ? ' | skipped: ' + parts.join(', ') : '';
 }
 
 let running = false;
@@ -104,10 +161,15 @@ const BATCH = 100;                 // customers (phone numbers) per save — kee
  * that batch), so a big first import never blocks the app and progress is never lost.
  * fetchFn can be replaced in tests. Returns {success, message, counters}.
  */
-async function syncCalls(ctx, user, fetchFn) {
-  if (running) return { success: true, message: 'Calls are already being read in the background — check "Last read" in a minute.' };
+async function syncCalls(ctx, user, fetchFn, given) {
+  if (running) {
+    // calls pushed by the instant link must never be dropped: wait for the running read to finish (max ~60 s)
+    if (!given) return { success: true, message: 'Calls are already being read in the background — check "Last read" in a minute.' };
+    for (let i = 0; i < 120 && running; i++) await new Promise((r) => setTimeout(r, 500));
+    if (running) return { success: false, error: 'Busy reading calls — please send again.' };
+  }
   running = true;
-  const counters = { calls: 0, newEnq: 0, tasks: 0, callbacks: 0 };
+  const counters = { calls: 0, newEnq: 0, toExisting: 0, tasks: 0, callbacks: 0 };
   const note = (msg) => withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, 'System'); return { success: true }; }, true);
   try {
     // 1) what is already stored + settings (read only)
@@ -118,11 +180,11 @@ async function syncCalls(ctx, user, fetchFn) {
     });
     if (!pre.success) return pre;
     const st = pre.st;
-    if (!IMS.csvUrl(st.nz_url)) return { success: false, error: 'Nodzo sheet link is not set (Setup → Nodzo Calls).' };
     const staffNames = pre.staff.filter((x) => x.active).map((x) => x.name);
-    // 2) read the sheet
+    if (!given && !IMS.csvUrl(st.nz_url)) return { success: false, error: 'Nodzo sheet link is not set (Setup → Nodzo Calls).' };
+    // 2) read the sheet (or use the calls pushed by the instant link)
     let list;
-    try { list = readCalls(await IMS.fetchSheet(st.nz_url, fetchFn), st, staffNames); }
+    try { list = given ? fromPayload(given, st, staffNames) : readCalls(await IMS.fetchSheet(st.nz_url, fetchFn), st, staffNames); }
     catch (e) {
       const msg = 'Nodzo read failed: ' + String(e.message || e).slice(0, 200);
       await note(msg);
@@ -131,9 +193,12 @@ async function syncCalls(ctx, user, fetchFn) {
     // skipped: Ignore list + every staff number + owner + Purchase Manager (internal calls are not enquiries)
     const ignore = new Set(phoneList(st.nz_ignore).concat(pre.staff.map((x) => x.phone).filter(Boolean), phoneList(st.owner_whatsapp), phoneList(st.pm_whatsapp)));
     const fresh = list.filter((c) => !pre.known.has(c.id) && !ignore.has(c.phone));
+    const ignored = list.filter((c) => !pre.known.has(c.id) && ignore.has(c.phone)).length;
+    const newest = list.length ? ' — newest call in sheet: ' + L.fmtTs(list[list.length - 1].ms) : '';
     if (!fresh.length) {
+      if (given) return { success: true, message: 'No new calls in this message (already stored or own number).', counters };
       const started = await ensureFms(ctx, b0(pre), counters);
-      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' rows in sheet)' + (started ? ' — Enquiry FMS started for ' + started + ' enquiries' : ''));
+      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' calls in sheet, all already in the app' + newest + ')' + skipText(list, ignored) + (started ? ' — Enquiry FMS started for ' + started + ' enquiries' : ''));
       return { success: true, message: 'No new calls.' + (started ? ' Enquiry FMS started for ' + started + ' enquiries.' : ''), counters };
     }
     // 3) "since": calls before the sheet was first connected are history (counted, no tasks)
@@ -163,8 +228,10 @@ async function syncCalls(ctx, user, fetchFn) {
       if (k + BATCH < phones.length) await note('Reading… ' + Math.min(k + BATCH, total) + ' of ' + total + ' customers done (' + counters.calls + ' calls, ' + counters.newEnq + ' new enquiries)');
     }
     const started = await ensureFms(ctx, b, counters);
-    const msg = counters.calls + ' new calls read at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
-                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back' + (started ? ', Enquiry FMS started for ' + started + ' older enquiries' : '');
+    const msg = counters.calls + ' new calls ' + (given ? 'received by instant link' : 'read') + ' at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
+                counters.toExisting + ' calls added to existing enquiries (same phone), ' +
+                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back' + (started ? ', Enquiry FMS started for ' + started + ' older enquiries' : '') +
+                newest + skipText(list, ignored);
     await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, user || 'System'); await L.log(db, ctx, 'NODZO_SYNC', msg, user || 'System'); return { success: true }; }, true);
     return { success: true, message: msg, counters };
   } catch (e) {
@@ -209,26 +276,35 @@ async function ensureFms(ctx, b, counters) {
 async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
   // latest enquiry of every phone in the batch — one trip
   const latest = {};
-  (await db.query(`select distinct on (phone) enq_no, phone, status, customer, updated_at from mgx.enquiries
-                   where phone = any($1::text[]) order by phone, created_at desc`, [phones])).rows.forEach((r) => { latest[r.phone] = r; });
+  // last activity = newest of: enquiry date, its last call, its last follow-up, its last change (imported old records count by their own date)
+  (await db.query(`select distinct on (e.phone) e.enq_no, e.phone, e.status, e.customer,
+                     greatest(e.created_at,
+                              coalesce((select max(c.call_at) from mgx.calls c where c.enq_no = e.enq_no), e.created_at),
+                              coalesce((select max(f.ts) from mgx.followups f where f.ref_no = e.enq_no and f.done_by not like 'Import%'), e.created_at),
+                              case when e.created_by like 'Import%' then e.created_at else e.updated_at end) as last_at
+                   from mgx.enquiries e where e.phone = any($1::text[]) order by e.phone, e.created_at desc`, [phones])).rows.forEach((r) => { latest[r.phone] = r; });
   // decide: link to existing enquiry, or make a new one
   let nextN = null;
   const newRows = [], enqOf = {}, startFms = [];
   for (const phone of phones) {
     const calls = byPhone[phone], first = calls[0], name = (calls.find((c) => c.name) || {}).name || '';
     const enq = latest[phone];
-    const closed = enq && ['Ordered', 'Delivered', 'Lost Customer'].indexOf(enq.status) >= 0;
-    if (!enq || (closed && first.ms - L.toMs(enq.updated_at) > o.newDays)) {
+    // same customer, but nothing happened on the last enquiry for more than N days (default 30) → this call starts a NEW enquiry
+    const stale = enq && first.ms - L.toMs(enq.last_at) > o.newDays;
+    if (!enq || stale) {
       if (nextN === null) nextN = await nextEnqN(db, b.st);
       const enqNo = 'ENQ' + String(nextN++).padStart(4, '0');
       const staffName = first.staff || o.staffNames[0] || '';
-      newRows.push({ enq_no: enqNo, enq_date: L.fmtDate(first.ms).split('-').reverse().join('-'), customer: name || ('Caller ' + phone), phone,
+      const cust = name || (enq && !/^Caller \d{10}$/.test(enq.customer) ? enq.customer : '') || ('Caller ' + phone);
+      newRows.push({ enq_no: enqNo, enq_date: L.fmtDate(first.ms).split('-').reverse().join('-'), customer: cust, phone,
                      staff: staffName, at: new Date(first.ms).toISOString(),
-                     notes: 'Created automatically from Nodzo call log (' + (DIR_LABEL[first.direction] || first.direction) + ' call ' + L.fmtTs(first.ms) + ')' });
-      enqOf[phone] = { enq_no: enqNo, status: 'Enquiry', customer: name || ('Caller ' + phone), isNew: true };
+                     notes: 'Created automatically from Nodzo call log (' + (DIR_LABEL[first.direction] || first.direction) + ' call ' + L.fmtTs(first.ms) + ')' +
+                            (enq ? '\nSame customer (earlier enquiry): ' + enq.enq_no + ' — ' + enq.status : '') });
+      enqOf[phone] = { enq_no: enqNo, status: 'Enquiry', customer: cust, isNew: true };
       startFms.push(phone);                                     // every caller is an Enquiry FMS record (deadline counted from now)
     } else {
       enqOf[phone] = { enq_no: enq.enq_no, status: enq.status, customer: enq.customer, isNew: false };
+      counters.toExisting += calls.length;
       if (name && /^Caller \d{10}$/.test(enq.customer)) {     // first time we learn the caller's name
         await db.query("update mgx.enquiries set customer=$2, updated_at=now(), updated_by='Nodzo' where enq_no=$1", [enq.enq_no, name]);
         await L.hist(db, enq.enq_no, 'customer', enq.customer, name, 'Nodzo');
@@ -293,4 +369,4 @@ async function nextEnqN(db, st) {
   return Math.max(parseInt(st.next_ENQ, 10) || 1, (Number(r.rows[0].m) || 0) + 1);
 }
 
-module.exports = { syncCalls, readCalls, dirKey, durSec, DIR_LABEL, parseAgentMap, phoneList };
+module.exports = { syncCalls, fromPayload, readCalls, skipText, dirKey, durSec, DIR_LABEL, parseAgentMap, phoneList };
