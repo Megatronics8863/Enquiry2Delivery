@@ -22,6 +22,7 @@
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
+const zlib = require('zlib');
 const { migrate, query } = require('./db');
 const { API, seed, bump } = require('./app');
 const IMS = require('./ims');
@@ -193,12 +194,25 @@ app.post('/api/:fn', express.json({ limit: '1mb' }), async (req, res) => {
     if (!DB_READY) return res.status(503).json({ success: false, error: 'Database is not ready yet' + (DB_ERROR ? ': ' + DB_ERROR : '') + '. Try again in a minute.' });
     const args = Array.isArray(req.body && req.body.args) ? req.body.args.slice(0, 10) : [];
     const result = await API[fn](ctxOf(req), ...args);
-    res.json(result && typeof result === 'object' ? result : { success: false, error: 'No answer from server.' });
+    sendJson(req, res, result && typeof result === 'object' ? result : { success: false, error: 'No answer from server.' });
   } catch (e) {
     console.error('[api]', req.params.fn, e && e.message);
     res.status(500).json({ success: false, error: 'Something went wrong on the server — nothing was saved. Please try again.' });
   }
 });
+
+/** Send JSON; big answers are gzip-compressed (5–10× smaller → faster on mobile data). */
+function sendJson(req, res, obj) {
+  const body = JSON.stringify(obj);
+  res.set('Content-Type', 'application/json; charset=utf-8');
+  if (body.length > 2048 && /\bgzip\b/.test(req.get('accept-encoding') || '')) {
+    zlib.gzip(body, { level: 6 }, (err, buf) => {
+      if (err) return res.send(body);
+      res.set('Content-Encoding', 'gzip'); res.set('Vary', 'Accept-Encoding');
+      res.send(buf);
+    });
+  } else res.send(body);
+}
 
 // Bad JSON etc. → friendly message (never an HTML error page)
 app.use((err, req, res, next) => {
