@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Megatronics — Sign in</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f4f6fa;font:15px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#1b2430}
+  .box{background:#fff;border:1px solid #dfe4ec;border-radius:14px;padding:26px 22px;width:min(360px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.06)}
+  h1{font-size:19px;margin:0 0 4px;color:#1a4fa0} p{margin:0 0 18px;color:#667085;font-size:13px}
+  label{font-size:13px;font-weight:600} input{width:100%;padding:11px;border:1px solid #dfe4ec;border-radius:9px;font-size:16px;margin:6px 0 14px}
+  button{width:100%;padding:11px;border:0;border-radius:9px;background:#1a4fa0;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.6}
+  #msg{margin-top:12px;font-size:13px;font-weight:600;min-height:18px}
+  .err{color:#c53030} .ok{color:#14883c} .info{color:#374151}
+</style>
+</head>
+<body>
+<form class="box" id="f" autocomplete="off">
+  <h1>MEGATRONICS</h1>
+  <p>Enter the shop passcode. This device will stay signed in for 30 days.</p>
+  <label for="pc">Shop passcode</label>
+  <input id="pc" type="password" maxlength="100" required autofocus>
+  <button id="go" type="submit">Sign in</button>
+  <div id="msg"></div>
+</form>
+<script>
+/* Sign-in: sends the passcode to the server; shows ✔ / ✖ message. */
+var f=document.getElementById('f'), msg=document.getElementById('msg'), btn=document.getElementById('go');
+function show(t,c){ msg.textContent=t; msg.className=c; }
+f.addEventListener('submit',function(e){
+  e.preventDefault();
+  var pc=document.getElementById('pc').value;
+  if(!pc){ show('✖ Enter the passcode','err'); return; }
+  btn.disabled=true; btn.textContent='Checking…';
+  var slow=setTimeout(function(){ show('Server is waking up — please wait (up to 1 minute)…','info'); },5000);
+  fetch('/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({passcode:pc})})
+    .then(function(r){ return r.json().catch(function(){ return {success:false,error:'Server error — try again'}; }); })
+    .then(function(r){
+      clearTimeout(slow); btn.disabled=false; btn.textContent='Sign in';
+      if(r&&r.success){ show('✔ Signed in','ok'); location.href='/'; }
+      else show('✖ '+((r&&r.error)||'Could not sign in'),'err');
+    })
+    .catch(function(){ clearTimeout(slow); btn.disabled=false; btn.textContent='Sign in'; show('✖ No connection — try again','err'); });
+});
+</script>
+</body>
+</html>
