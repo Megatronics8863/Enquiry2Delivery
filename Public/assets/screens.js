@@ -1,376 +1,461 @@
 /* ═══════════════════════════════════════════════════════════════════
-   MEGATRONICS — screens (part 2: forms, details, report, export)
+   MEGATRONICS — screens.js (part 1: core, menu, lists)
+   • Every server call goes through api(): shows ✔ / ✖ after every
+     action and never lets the page crash.
+   • Everything typed by users is shown through esc() (safe HTML).
    ═══════════════════════════════════════════════════════════════════ */
+var B = null;                 // start-up data (settings, staff, steps, lists)
+var PAGE = 'dash';
+var DATA = {};                // last loaded lists per page
+var PRODUCTS = {};            // product name (lower) → {n, s}
+var PIN = '';                 // Admin PIN (only in memory while Setup is open)
+var SHOW = 150;               // rows drawn at a time
+
+// ── small helpers ───────────────────────────────────────────────────
+function $(id){ return document.getElementById(id); }
+function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function jsq(v){ return esc(JSON.stringify(String(v==null?'':v))); }        // safe string for onclick="f(…)"
+var _tt;
+function toast(msg,type){ var t=$('toast'); t.textContent=(type==='err'?'✖ ':type==='ok'?'✔ ':'')+msg; t.className=type||'ok'; clearTimeout(_tt); _tt=setTimeout(function(){t.className='';},type==='err'?7000:3500); }
+function me(){ return $('meSel').value; }
+function needMe(){ if(me()) return false; toast('Select your name in 👤 (top right) first','err'); $('meSel').focus(); $('meSel').style.outline='3px solid #fca5a5'; return true; }
+function fmt(n){ return new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(Number(n)||0); }
+function rs(n){ return '₹'+fmt(n); }
+function lsGet(k){ try{ var v=localStorage.getItem('mgx_'+k); return v?JSON.parse(v):null; }catch(e){ return null; } }
+function lsSet(k,v){ try{ localStorage.setItem('mgx_'+k,JSON.stringify(v)); }catch(e){} }
+function todayYmd(){ var d=new Date(Date.now()+330*60000); return d.toISOString().slice(0,10); }
+function ymdToDmy(v){ var p=String(v||'').split('-'); return p.length===3&&p[0].length===4?p[2]+'-'+p[1]+'-'+p[0]:String(v||''); }
+function dmyToYmd(v){ var p=String(v||'').split('-'); return p.length===3&&p[2].length===4?p[2]+'-'+p[1]+'-'+p[0]:''; }
+function waPhone(p){ var d=String(p||'').replace(/\D/g,''); if(d.length===10) d='91'+d; return d.length>=12?d:''; }
+function openWa(phone,text){ var p=waPhone(phone); if(!p){ toast('No WhatsApp number','err'); return false; } window.open('https://wa.me/'+p+'?text='+encodeURIComponent(text),'_blank'); return true; }
+function opts(list,cur,blank){ return (blank!==undefined?'<option value="">'+esc(blank)+'</option>':'')+(list||[]).map(function(x){ return '<option'+(x===cur?' selected':'')+'>'+esc(x)+'</option>'; }).join(''); }
+function staffNames(){ return (B.staff||[]).filter(function(s){return s.active;}).map(function(s){return s.name;}); }
+function openModal(html,cls){ var m=$('modal'); m.className='modal '+(cls||''); m.innerHTML=html; $('mbg').classList.add('open'); return m; }
+function closeModal(){ $('mbg').classList.remove('open'); }
+function openSmall(html){ $('modal2').innerHTML=html; $('mbg2').classList.add('open'); }
+function closeSmall(){ $('mbg2').classList.remove('open'); }
+$('mbg').addEventListener('mousedown',function(e){ if(e.target.id==='mbg') closeModal(); });
+$('mbg2').addEventListener('mousedown',function(e){ if(e.target.id==='mbg2') closeSmall(); });
+
+/**
+ * Call the server: POST /api/<fn> with the arguments.
+ * onOk(res) runs only on success. A ✔ / ✖ message is shown for every action.
+ */
+function api(fn,args,onOk,btn,quiet){
+  if(btn){ if(btn.disabled) return; btn.disabled=true; btn._t=btn.innerHTML; btn.innerHTML='Saving…'; }
+  var slow=setTimeout(function(){ toast('Server is waking up — please wait (up to 1 minute)…','info'); },6000);
+  var done=function(){ clearTimeout(slow); if(btn){ btn.disabled=false; btn.innerHTML=btn._t; } };
+  var ctrl=('AbortController' in window)?new AbortController():null, stop=setTimeout(function(){ if(ctrl) ctrl.abort(); },100000);
+  fetch('/api/'+encodeURIComponent(fn),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-FMS':'1'},
+        body:JSON.stringify({args:args||[]}),signal:ctrl?ctrl.signal:undefined})
+    .then(function(r){ return r.json().catch(function(){ return {success:false,error:'Server error ('+r.status+') — try again'}; }); })
+    .then(function(res){
+      clearTimeout(stop); done();
+      if(res&&res.login){ toast('Please sign in again','err'); setTimeout(function(){ location.href='/login'; },1200); return; }
+      if(!res||!res.success){ toast((res&&res.error)||'Something went wrong','err'); return; }
+      if(res.message&&!quiet) toast(res.message,'ok');
+      if(onOk){ try{ onOk(res); }catch(e){ console.error(e); toast('Saved, but the screen could not update — press ↻ Refresh','err'); } }
+      if(res.wa&&res.wa.length) setTimeout(function(){ askWa(res.wa.slice()); },300);
+    })
+    .catch(function(e){ clearTimeout(stop); done(); toast(e&&e.name==='AbortError'?'Server did not answer — check internet and try again':'No connection — try again','err'); });
+}
+
+// ── start-up ────────────────────────────────────────────────────────
+function boot(){
+  var saved=lsGet('boot'); if(saved&&!B){ B=saved; fillMe(); }
+  api('getBoot',[],function(r){ B=r; lsSet('boot',r); fillMe(); go(PAGE); loadProducts(); refreshTaskCount(); },null,true);
+}
+function fillMe(){
+  var cur=me()||lsGet('me')||'';
+  $('meSel').innerHTML='<option value="">— I am —</option>'+opts(staffNames(),cur);
+  $('brand').textContent=(B.settings.company_name||'MEGATRONICS').toUpperCase();
+}
+function loadProducts(){
+  api('getProducts',[],function(r){
+    PRODUCTS={}; var h=[];
+    r.products.forEach(function(p){ PRODUCTS[String(p.n).toLowerCase()]=p; if(h.length<8000) h.push('<option value="'+esc(p.n)+'">'+(p.s!=null?'Stock: '+p.s:'')+'</option>'); });
+    $('prodList').innerHTML=h.join('');
+  },null,true);
+}
+function stockBadge(name,stock){
+  if(stock===undefined){ var p=PRODUCTS[String(name||'').toLowerCase()]; stock=p?p.s:null; }
+  if(stock===null||stock===undefined) return '';
+  return '<span class="bd '+(stock>0?'stock':'nostock')+'">Stock: '+esc(stock)+'</span>';
+}
+$('meSel').addEventListener('change',function(){ lsSet('me',me()); this.style.outline=''; if(PAGE==='tasks') go('tasks'); });
+$('hb').onclick=function(){ toggleMenu(); };
+$('shade').onclick=function(){ toggleMenu(false); };
+function toggleMenu(open){ var d=$('drawer'), o=open===undefined?!d.classList.contains('open'):open; d.classList.toggle('open',o); $('shade').classList.toggle('open',o); }
+document.querySelectorAll('#drawer button').forEach(function(b){ b.onclick=function(){ toggleMenu(false); var p=b.getAttribute('data-p');
+  if(p==='export') return exportExcel(); if(p==='logout') return signOut(); go(p); }; });
+$('newEnqBtn').onclick=function(){ openEnquiryForm(null); };
+
+var TITLES={dash:'Dashboard',tasks:'My Tasks',enq:'Enquiry List',Regular:'Regular Orders',Package:'Package Orders',acc:'Accounts',sales:'Sales Data',report:'Daily Report',setup:'Setup'};
+function go(p,arg){
+  PAGE=p; SHOW=150; $('here').textContent=TITLES[p]||'';
+  document.querySelectorAll('#drawer button').forEach(function(b){ b.classList.toggle('on',b.getAttribute('data-p')===p); });
+  if(!B){ $('app').innerHTML='<div class="card muted">Loading…</div>'; return; }
+  window.scrollTo(0,0);
+  ({dash:pgDash,tasks:pgTasks,enq:pgEnq,Regular:pgOrders,Package:pgOrders,acc:pgAcc,sales:pgSales,report:pgReport,setup:pgSetup}[p]||pgDash)(p,arg);
+}
+/** After any save: reload the page data. */
+function reload(){ go(PAGE); refreshTaskCount(); }
+function signOut(){
+  if(!confirm('Sign out on this device? You will need the shop passcode again.')) return;
+  fetch('/logout',{method:'POST',credentials:'same-origin'}).then(function(){ try{ localStorage.clear(); }catch(e){} location.href='/login'; })
+    .catch(function(){ toast('Could not sign out — try again','err'); });
+}
+function head(title,extra){ return '<div class="ph"><h1>'+esc(title)+'</h1><span class="sp"></span>'+(extra||'')+'<button class="btn l s" onclick="hardRefresh()">↻ Refresh</button></div>'; }
+function hardRefresh(){ api('refreshData',[],function(){ reload(); loadProducts(); },null,true); }
+
+// ── FMS task chip (shown in every list) ─────────────────────────────
+function dueInfo(t){
+  if(!t) return {cls:'none',txt:''};
+  var ms=t.plannedMs, left=(ms-Date.now())/36e5;
+  if(t.lateBy>0||left<0) return {cls:'late',txt:'LATE '+(t.lateBy||Math.abs(Math.round(left*10)/10))+' h'};
+  if(left<3) return {cls:'soon',txt:'due in '+Math.max(0,Math.round(left*10)/10)+' h'};
+  return {cls:'',txt:'due '+t.planned};
+}
+function taskChip(t,fallback){
+  if(!t) return '<span class="task none">'+esc(fallback||'No open step')+'</span>';
+  var d=dueInfo(t);
+  return '<span class="task '+d.cls+'" onclick="event.stopPropagation();taskAction('+t.id+')" title="'+esc(t.how)+'"><b>Step '+t.stepNo+'/'+t.totalSteps+' · '+esc(t.who)+'</b>'+
+         esc(t.what)+'<span>'+(d.cls==='late'?'<b class="red">'+esc(d.txt)+'</b>':esc(d.txt))+'</span></span>';
+}
 
 // ═══════════════════════════════════════════════════════════════════
-//  NEW / EDIT ENQUIRY
+//  WHATSAPP: send the next person their task (one tap)
 // ═══════════════════════════════════════════════════════════════════
-function itemRowHtml(it){
-  it=it||{product:'',qty:1,amount:'',notes:''};
-  return '<tr><td class="sl"></td><td><input class="ip" list="prodList" maxlength="200" value="'+esc(it.product)+'" placeholder="Product name" style="width:100%;min-width:200px" oninput="itemStock(this)"></td>'+
-    '<td><input class="iq n" type="number" min="0" step="any" value="'+esc(it.qty)+'"></td><td><input class="ia" type="number" min="0" step="any" value="'+esc(it.amount)+'" style="width:110px"></td>'+
-    '<td class="is">'+stockBadge(it.product)+'</td><td><input class="in" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes"></td>'+
-    '<td><button type="button" class="btn r s" onclick="this.closest(\'tr\').remove();renum()">✕</button></td></tr>';
+function askWa(list){
+  list=(list||[]).filter(function(w){ return w&&w.who; });
+  if(!list.length||B.settings.ask_wa_next==='No') return;
+  var w=list.shift();
+  if(w.who===me()&&!list.length) return;            // my own next task — no message needed
+  openSmall('<div class="mh"><h2>📲 Send task to '+esc(w.who)+'</h2><button class="x" onclick="closeSmall()">✕</button></div>'+
+    (w.phone?'':'<div class="alert wn">No WhatsApp number for '+esc(w.who)+' — add it in Setup → Staff.</div>')+
+    '<pre class="wa">'+esc(w.text)+'</pre><div class="acts"><button class="btn l" id="waLater">Later</button>'+(w.phone?'<button class="btn w" id="waGo">Send on WhatsApp</button>':'')+'</div>');
+  var next=function(){ closeSmall(); if(list.length) setTimeout(function(){ askWa(list); },200); };
+  $('waLater').onclick=next;
+  if(w.phone) $('waGo').onclick=function(){ openWa(w.phone,w.text); if(w.taskId) api('taskReminder',[w.taskId,me()],null,null,true); next(); };
 }
-function itemStock(inp){ inp.closest('tr').querySelector('.is').innerHTML=stockBadge(inp.value); }
-function renum(){ document.querySelectorAll('#itBody tr').forEach(function(tr,i){ tr.querySelector('.sl').textContent=i+1; }); }
-function addItem(it){ $('itBody').insertAdjacentHTML('beforeend',itemRowHtml(it)); renum(); }
-function readItems(){
-  var out=[];
-  document.querySelectorAll('#itBody tr').forEach(function(tr){
-    var p=tr.querySelector('.ip').value.trim(); if(!p) return;
-    out.push({product:p,qty:tr.querySelector('.iq').value,amount:tr.querySelector('.ia').value,notes:tr.querySelector('.in').value});
+
+// ═══════════════════════════════════════════════════════════════════
+//  DASHBOARD
+// ═══════════════════════════════════════════════════════════════════
+var DF={k:'all',from:'',to:''};
+function setDf(k,v){
+  var t=new Date(Date.now()+330*60000), y=t.getUTCFullYear(), m=t.getUTCMonth(), d=t.getUTCDate(), dow=(t.getUTCDay()+6)%7;
+  var ymd=function(dt){ return dt.toISOString().slice(0,10); };
+  if(k==='all') DF={k:k,from:'',to:''};
+  if(k==='week') DF={k:k,from:ymd(new Date(Date.UTC(y,m,d-dow))),to:ymd(new Date(Date.UTC(y,m,d)))};
+  if(k==='lastweek') DF={k:k,from:ymd(new Date(Date.UTC(y,m,d-dow-7))),to:ymd(new Date(Date.UTC(y,m,d-dow-1)))};
+  if(k==='month') DF={k:k,from:ymd(new Date(Date.UTC(y,m,1))),to:ymd(new Date(Date.UTC(y,m,d)))};
+  if(k==='pick'&&v){ var p=v.split('-'); DF={k:k,from:ymd(new Date(Date.UTC(+p[0],+p[1]-1,1))),to:ymd(new Date(Date.UTC(+p[0],+p[1],0)))}; }
+  go('dash');
+}
+function pgDash(){
+  var pills=[['all','All Time'],['week','This Week'],['lastweek','Last Week'],['month','This Month']].map(function(x){
+    return '<button class="pill'+(DF.k===x[0]?' on':'')+'" onclick="setDf(\''+x[0]+'\')">'+x[1]+'</button>'; }).join('');
+  $('app').innerHTML=head('Dashboard')+'<div class="card"><div class="bar"><b class="small">Filter:</b>'+pills+
+    '<input type="month" onchange="setDf(\'pick\',this.value)" title="Pick a month"></div><div id="dashBody" class="muted">Loading…</div></div>';
+  api('getDashboard',[DF.from,DF.to],function(r){
+    var c=r.cards;
+    var k=function(n,l,cls,s,click){ return '<div class="kpi '+(cls||'')+'" onclick="'+(click||'')+'"><div class="n">'+n+'</div><div class="l">'+l+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>'; };
+    var h='<div class="kpis">'+
+      k(c.tasksPending,'FMS Tasks Pending','v','All open steps',"go('tasks')")+
+      k(c.tasksLate,'FMS Tasks LATE','r','Past planned time',"go('tasks')")+
+      k(c.customers,'Total Customers','','',"go('enq')")+k(c.enquiries,'Total Enquiries','','Open: '+c.open,"go('enq')")+
+      k(c.orders,'Total Orders','','Regular '+c.regular+' | Package '+c.package,"go('Regular')")+k(c.sales,'Total Sales','g','Delivered',"go('sales')")+
+      k(c.purchasePending,'Purchase Pending','r','Items still to order',"go('Regular')")+k(c.stockOrdered,'Stock Ordered','a','In transit – ETA to store',"go('Regular')")+
+      k(c.reachedStore,'Reached Store','g','Awaiting customer delivery',"go('Regular')")+k(c.deliveryDue,'Customer Delivery Due','r','Within 7 days',"go('Regular')")+
+      k(c.etaOverdue,'ETA Overdue','r','Stock not reached on ETA',"go('Regular')")+k(c.lost,'Lost Customers','r','',"go('enq')")+'</div>';
+    var pl=Object.keys(r.platforms).map(function(p){ return '<div class="kpi" style="border-top-color:#0ea5e9"><div class="n" style="font-size:20px">'+r.platforms[p]+'</div><div class="l">'+esc(p)+'</div></div>'; }).join('');
+    h+='<div class="sec">📞 Enquiries by Platform</div><div class="kpis">'+(pl||'<span class="muted">No data</span>')+'</div>';
+    h+='<div class="sec">✅ FMS — who finishes on time</div><div class="tw"><table><tr><th>Person</th><th>Steps done</th><th>On time</th><th>Late</th><th>Hours late (total)</th><th>Pending now</th><th>Late now</th><th style="min-width:160px">On-time score</th></tr>'+
+      (r.fms.length?r.fms.map(function(x){ return '<tr><td><b>'+esc(x.who)+'</b></td><td>'+x.done+'</td><td class="green">'+x.onTime+'</td><td class="red">'+x.late+'</td><td>'+x.delayHrs+'</td><td>'+x.pending+'</td><td>'+(x.lateNow?'<b class="red">'+x.lateNow+'</b>':0)+'</td><td>'+
+        (x.score==null?'—':'<div class="hbar"><i style="width:'+x.score+'%;background:'+(x.score>=80?'var(--ok)':x.score>=50?'var(--wn)':'var(--bad)')+'"></i></div><span class="small">'+x.score+'%</span>')+'</td></tr>'; }).join(''):'<tr><td colspan="8" class="muted">No steps yet</td></tr>')+'</table></div>';
+    h+='<div class="sec">👥 Staff Performance</div><div class="tw"><table><tr><th>Staff</th><th>Enquiries</th><th>WhatsApp</th><th>Regular</th><th>Package</th><th>Delivered</th><th>Lost</th></tr>'+
+      (r.staff.length?r.staff.map(function(x){ return '<tr><td><b>'+esc(x.staff)+'</b></td><td>'+x.enquiries+'</td><td>'+x.wa+'</td><td>'+x.regular+'</td><td>'+x.package+'</td><td>'+x.delivered+'</td><td>'+x.lost+'</td></tr>'; }).join(''):'<tr><td colspan="7" class="muted">No data yet</td></tr>')+'</table></div>';
+    $('dashBody').className=''; $('dashBody').innerHTML=h;
+  },null,true);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  MY TASKS — every person sees what to do and before when
+// ═══════════════════════════════════════════════════════════════════
+var TASKS=null, TVIEW=lsGet('tview')||'me';
+function refreshTaskCount(){
+  api('getTasks',[],function(r){ TASKS=r; var mine=r.pending.filter(function(t){ return t.who===me(); });
+    var late=mine.filter(function(t){ return t.lateBy>0||t.plannedMs<Date.now(); }).length, el=$('taskCnt');
+    el.style.display=mine.length?'':'none'; el.textContent=mine.length+(late?' ('+late+' late)':''); },null,true);
+}
+function pgTasks(){
+  $('app').innerHTML=head('My Tasks')+'<div id="tbody" class="card muted">Loading…</div>';
+  api('getTasks',[],function(r){ TASKS=r; drawTasks(); refreshTaskCount(); },null,true);
+}
+function setTview(v){ TVIEW=v; lsSet('tview',v); drawTasks(); }
+function drawTasks(){
+  var r=TASKS, who=TVIEW==='me'?me():TVIEW;
+  if(TVIEW==='me'&&!me()){ $('tbody').innerHTML='<div class="alert wn">Select your name in 👤 (top right) to see your tasks.</div>'; }
+  var list=r.pending.filter(function(t){ return TVIEW==='all'||t.who===who; });
+  var now=Date.now(), late=[], today=[], later=[], endDay=new Date(todayYmd()+'T23:59:59+05:30').getTime();
+  list.forEach(function(t){ if(t.lateBy>0||t.plannedMs<now) late.push(t); else if(t.plannedMs<=endDay) today.push(t); else later.push(t); });
+  var done=r.done.filter(function(t){ return (TVIEW==='all'||t.who===who)&&(t.status==='Done'); });
+  var onTime=done.filter(function(t){ return (t.delay||0)<=0; }).length;
+  var people={}; r.pending.forEach(function(t){ var p=people[t.who]=people[t.who]||{n:0,l:0}; p.n++; if(t.lateBy>0||t.plannedMs<now) p.l++; });
+  var sel='<select onchange="setTview(this.value)"><option value="me"'+(TVIEW==='me'?' selected':'')+'>Only mine</option><option value="all"'+(TVIEW==='all'?' selected':'')+'>Everyone</option>'+
+    staffNames().map(function(n){ return '<option value="'+esc(n)+'"'+(TVIEW===n?' selected':'')+'>'+esc(n)+'</option>'; }).join('')+'</select>';
+  var h='<div class="bar">'+sel+'<span class="muted small">Steps finish by themselves when you do the real action (Quote, Follow Up, payment, Purchase Status…). Only “Manual tick” steps have ✔ Done.</span></div>'+
+    '<div class="kpis" style="margin-bottom:12px"><div class="kpi r"><div class="n">'+late.length+'</div><div class="l">LATE</div><div class="s">Past planned time</div></div>'+
+    '<div class="kpi a"><div class="n">'+today.length+'</div><div class="l">Due today</div></div><div class="kpi"><div class="n">'+later.length+'</div><div class="l">Upcoming</div></div>'+
+    '<div class="kpi g"><div class="n">'+(done.length?Math.round(onTime/done.length*100)+'%':'—')+'</div><div class="l">On time (last 7 days)</div><div class="s">'+onTime+' of '+done.length+' steps</div></div></div>';
+  var sect=function(title,arr,cls){ return arr.length?'<div class="sec'+(cls?' '+cls:'')+'">'+title+' ('+arr.length+')</div>'+arr.map(taskCard).join(''):''; };
+  h+=sect('🔴 Late — do these first',late,'red')+sect('🟠 Due today',today)+sect('🔵 Upcoming',later);
+  if(!list.length) h+='<div class="alert info">No pending tasks 🎉</div>';
+  if(TVIEW==='all'||TVIEW==='me'){
+    h+='<div class="sec">👥 Team — pending / late</div><div class="tw"><table><tr><th>Person</th><th>Pending</th><th>Late</th></tr>'+
+      Object.keys(people).sort().map(function(p){ return '<tr><td><a class="lnk" onclick="setTview('+jsq(p)+')">'+esc(p)+'</a></td><td>'+people[p].n+'</td><td>'+(people[p].l?'<b class="red">'+people[p].l+'</b>':0)+'</td></tr>'; }).join('')+'</table></div>';
+  }
+  h+='<div class="sec">✔ Finished in the last 7 days</div><div class="tw"><table><tr><th>Ref</th><th>Customer</th><th>Step</th><th>Who</th><th>Planned</th><th>Actual</th><th>Status</th><th>Delay (h)</th><th>By</th></tr>'+
+    (r.done.filter(function(t){ return TVIEW==='all'||t.who===who; }).slice(0,100).map(function(t){
+      return '<tr><td><a class="lnk" onclick="openRef('+jsq(t.refNo)+','+jsq(t.enqNo)+')">'+esc(t.refNo)+'</a></td><td>'+esc(t.customer)+'</td><td>'+t.stepNo+'. '+esc(t.what)+'</td><td>'+esc(t.who)+'</td><td>'+esc(t.planned)+'</td><td>'+esc(t.actual)+'</td><td>'+statusBd(t.status)+'</td><td>'+delayTxt(t.delay)+'</td><td>'+esc(t.doneBy)+'</td></tr>';
+    }).join('')||'<tr><td colspan="9" class="muted">Nothing yet</td></tr>')+'</table></div>';
+  $('tbody').className=''; $('tbody').innerHTML=h;
+}
+function statusBd(s){ var c={'Done':'ok','Done (auto)':'info','Pending':'wn','Skipped':'gr','Closed':'gr'}[s]||'gr'; return '<span class="bd '+c+'">'+esc(s)+'</span>'; }
+function delayTxt(d){ if(d===null||d===undefined||d==='') return '—'; return d>0?'<b class="red">+'+d+'</b>':'<span class="green">'+d+'</span>'; }
+function taskCard(t){
+  var d=dueInfo(t);
+  return '<div class="tcard '+d.cls+'"><div class="main"><div class="t">'+esc(t.what)+' <span class="muted small">— '+esc(t.flowName)+', step '+t.stepNo+'/'+t.totalSteps+'</span></div>'+
+    '<div><a class="lnk" onclick="openRef('+jsq(t.refNo)+','+jsq(t.enqNo)+')">'+esc(t.refNo)+'</a> '+(t.enqNo&&t.enqNo!==t.refNo?'<span class="muted">('+esc(t.enqNo)+')</span> ':'')+'· <b>'+esc(t.customer)+'</b> · 👤 '+esc(t.who)+'</div>'+
+    '<div class="small muted">🛠 '+esc(t.how)+'</div><div class="small">✅ Done when: <b>'+esc(t.triggerLabel)+'</b></div>'+
+    '<div class="small">⏰ Finish before: <b>'+esc(t.planned)+'</b> '+(d.cls==='late'?'<span class="late-tag">'+esc(d.txt)+'</span>':d.cls==='soon'?'<span class="orange"><b>('+esc(d.txt)+')</b></span>':'')+(t.waSent?' <span class="muted">· reminder '+esc(t.waSent)+'</span>':'')+'</div></div>'+
+    '<div class="acts"><button class="btn p s" onclick="taskAction('+t.id+')">▶ Do it</button>'+(t.trigger==='MANUAL'?'<button class="btn g s" onclick="manualDone('+t.id+')">✔ Done</button>':'')+
+    '<button class="btn w s" onclick="remind('+t.id+')">📲 Remind</button></div></div>';
+}
+function findTask(id){ var all=(TASKS?TASKS.pending:[]); for(var i=0;i<all.length;i++) if(all[i].id===id) return all[i]; return null; }
+function withTask(id,fn){ var t=findTask(id); if(t) return fn(t); api('getTasks',[],function(r){ TASKS=r; var x=findTask(id); if(x) fn(x); else toast('This task is already finished','ok'); },null,true); }
+/** "▶ Do it": open the screen where this step's action is done. */
+function taskAction(id){
+  withTask(id,function(t){
+    var e=t.enqNo||t.refNo, o=t.refNo;
+    switch(t.trigger){
+      case 'QUOTE': return openQuote(e);
+      case 'FOLLOWUP': return openFollowUp(e);
+      case 'CUST_WA': return custWa(e);
+      case 'PM_WA': return t.flow==='ENQ'?openEnq(e):pmOrderWa(o);
+      case 'STATUS_QS': case 'CLOSE': return openEnq(e);
+      case 'PAYMENT': case 'BALANCE_ZERO': return openAccount(o);
+      case 'STOCK_CHECKED': case 'PO_PLACED': case 'ETA_SET': case 'STOCK_REACHED': case 'DELIVERED':
+        return go(t.flow==='REG'?'Regular':'Package',o);
+      case 'CRM_FOLLOWUP': return openCrm(o);
+      case 'CRM_WA': return crmWa(o);
+      case 'MANUAL': return manualDone(id);
+      default: return openRef(o,e);
+    }
   });
-  return out;
 }
-/** enqNo = null → New Enquiry; otherwise Edit Enquiry. */
-function openEnquiryForm(enqNo,data){
-  if(enqNo&&!data){ api('getEnquiry',[enqNo],function(r){ openEnquiryForm(enqNo,{e:r.enq,items:r.items}); },null,true); return; }
-  var e=(data&&data.e)||{}, L=B.lists, staff=staffNames(), mine=me();
-  openModal('<div class="mh"><h2>'+(enqNo?'✏️ Edit Enquiry '+esc(enqNo):'📋 New Enquiry')+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-    '<div style="display:flex;gap:14px;flex-wrap:wrap"><div style="flex:3;min-width:300px">'+
-    '<div class="sec">A. Customer Details</div><div class="fg">'+
-      '<div class="f"><label>Customer Name <span class="req">*</span></label><input id="eName" maxlength="120" value="'+esc(e.customer||'')+'"></div>'+
-      '<div class="f"><label>Phone Number <span class="req">*</span></label><input id="ePhone" maxlength="20" inputmode="tel" value="'+esc(e.phone||'')+'"></div>'+
-      '<div class="f"><label>Place <span class="req">*</span></label><input id="ePlace" maxlength="120" value="'+esc(e.place||'')+'"></div>'+
-      '<div class="f"><label>Sales Platform <span class="req">*</span></label><select id="ePlat">'+opts(L.platforms,e.platform,'— Select —')+'</select></div></div>'+
-    '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div>'+
-      '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button>'+
-    '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
-      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':mine),'— Select —')+'</select></div>'+
-      '<div class="f"><label>Lead Priority</label><select id="ePrio">'+opts(L.priorities,e.priority,'— Select —')+'</select></div>'+
-      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':mine),'— Select —')+'</select></div>'+
-      '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
-    '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="eSave">'+(enqNo?'Save Changes':'Save Enquiry')+'</button></div>'+
-    '</div><div id="custHist" style="flex:2;min-width:260px;display:none"></div></div>','');
-  ((data&&data.items)||[{product:'',qty:1,amount:''}]).forEach(addItem);
-  if(!enqNo) $('ePhone').addEventListener('blur',function(){ custHistory(this.value); });
-  $('eSave').onclick=function(){
-    if(needMe()) return;
-    var p={customer:$('eName').value,phone:$('ePhone').value,place:$('ePlace').value,platform:$('ePlat').value,staff:$('eStaff').value,
-           priority:$('ePrio').value,addedBy:$('eAdded').value,notes:$('eNotes').value,items:readItems()};
-    if(!p.customer.trim()) return toast('Customer Name is required','err');
-    if(String(p.phone).replace(/\D/g,'').length<10) return toast('Phone Number must be 10 digits','err');
-    if(!p.items.length) return toast('Add at least one product','err');
-    if(enqNo) api('updateEnquiry',[enqNo,p,me()],function(){ closeModal(); reload(); },this);
-    else api('saveEnquiry',[p,me()],function(r){ closeModal(); if(PAGE==='enq'||PAGE==='dash'||PAGE==='tasks') reload(); afterNewEnquiry(r.enqNo,p); },this);
-  };
-}
-function custHistory(phone){
-  var d=String(phone||'').replace(/\D/g,''); if(d.length<10) return;
-  api('customerHistory',[d],function(r){
-    var box=$('custHist'); if(!box) return;
-    if(!r.rows.length){ box.style.display='none'; return; }
-    box.style.display=''; box.innerHTML='<div class="hist"><b>🔁 Returning customer — '+r.rows.length+' earlier enquir'+(r.rows.length>1?'ies':'y')+'</b><div class="tw" style="margin-top:6px"><table><tr><th>Enq#</th><th>Date</th><th>Items</th><th>Status</th><th>₹</th></tr>'+
-      r.rows.map(function(x){ return '<tr><td>'+esc(x.enqNo)+'</td><td>'+esc(x.date)+'</td><td class="small">'+esc(x.items)+'</td><td>'+esc(x.status)+'</td><td>'+fmt(x.total)+'</td></tr>'; }).join('')+'</table></div></div>';
-    if(!$('eName').value) $('eName').value=r.rows[0].customer;
-  },null,true);
-}
-function afterNewEnquiry(no,p){
-  var pm=B.settings.pm_whatsapp;
-  var msg='*New Enquiry – '+no+'*\n━━━━━━━━━━━━━━━━\n*Customer:* '+p.customer+'\n*Phone:* '+p.phone+'\n*Place:* '+p.place+'\n*Platform:* '+p.platform+'\n*Priority:* '+(p.priority||'-')+'\n*Staff:* '+p.staff+
-    '\n━━━━━━━━━━━━━━━━\n*Items:*\n'+p.items.map(function(it,i){ return (i+1)+'. '+it.product+' x '+it.qty+(Number(it.amount)>0?' (Rs.'+it.amount+')':'')+(it.notes?'\n   '+it.notes:''); }).join('\n')+
-    (p.notes?'\n━━━━━━━━━━━━━━━━\nNotes: '+p.notes:'')+'\n━━━━━━━━━━━━━━━━\n_'+(B.settings.company_name||'Megatronics')+' Hubli_';
-  setTimeout(function(){
-    if($('mbg2').classList.contains('open')) return setTimeout(function(){ afterNewEnquiry(no,p); },800);   // wait for the task WhatsApp first
-    if(!pm) return;
-    openSmall('<div class="mh"><h2>✔ '+esc(no)+' saved</h2><button class="x" onclick="closeSmall()">✕</button></div><p>Send this enquiry to the Purchase Manager?</p><pre class="wa">'+esc(msg)+'</pre>'+
-      '<div class="acts"><button class="btn l" onclick="closeSmall()">Done</button><button class="btn w" id="pmE">WA to PM</button></div>');
-    $('pmE').onclick=function(){ openWa(pm,msg); api('logWa',[no,'PM_WA',waPhone(pm),me()],function(){ reload(); },null,true); closeSmall(); };
-  },700);
-}
-
-// ═══════════════════════════════════════════════════════════════════
-//  ENQUIRY DETAIL (everything + FMS timeline)
-// ═══════════════════════════════════════════════════════════════════
-function timelineTable(tasks){
-  if(!tasks.length) return '<div class="muted small">No FMS steps yet.</div>';
-  return '<div class="tw"><table><tr><th>FMS</th><th>Ref</th><th>Step</th><th>WHAT</th><th>WHO</th><th>Planned</th><th>Actual</th><th>Status</th><th>Delay (h)</th><th>Done by</th><th>Remarks</th></tr>'+
-    tasks.map(function(t){ var d=t.status==='Pending'?dueInfo(t):{};
-      return '<tr><td class="small">'+esc(t.flowName)+'</td><td>'+esc(t.refNo)+'</td><td>'+t.stepNo+'/'+t.totalSteps+'</td><td>'+esc(t.what)+'</td><td>'+esc(t.who)+'</td><td class="nowrap">'+esc(t.planned)+'</td>'+
-        '<td class="nowrap">'+esc(t.actual)+'</td><td>'+statusBd(t.status)+(d.cls==='late'?' <span class="late-tag">'+esc(d.txt)+'</span>':'')+'</td><td>'+delayTxt(t.delay)+'</td><td>'+esc(t.doneBy)+'</td><td class="small">'+esc(t.remarks)+'</td></tr>'; }).join('')+'</table></div>';
-}
-function openEnq(no){
-  openModal('<div class="muted">Loading '+esc(no)+'…</div>');
-  api('getEnquiry',[no],function(r){
-    var e=r.enq, closed=['Ordered','Delivered','Lost Customer'].indexOf(e.status)>=0;
-    var info=[['Customer',e.customer],['Phone',e.phone],['Place',e.place],['Platform',e.platform],['Staff',e.staff],['Date',e.date],['Priority',e.priority],['Added By',e.addedBy],
-              ['Created',e.createdAt+' by '+e.createdBy],['Last change',e.updatedAt+' by '+e.updatedBy]];
-    var tq=0, ta=0; r.items.forEach(function(i){ tq+=i.qty; ta+=i.qty*i.amount; });
-    openModal('<div class="mh"><h2>'+esc(e.enqNo)+' <span class="bd '+(e.status==='Lost Customer'?'bad':closed?'ok':'wn')+'">'+esc(e.status)+'</span></h2>'+
-      '<button class="btn l s" onclick="openEnquiryForm('+jsq(e.enqNo)+')">✏️ Edit</button><button class="x" onclick="closeModal()">✕</button></div>'+
-      '<div class="fg" style="margin-bottom:8px">'+info.map(function(x){ return '<div><div class="small muted">'+x[0]+'</div><b>'+esc(x[1]||'—')+'</b></div>'; }).join('')+'</div>'+
-      (e.notes?'<div class="alert info">📝 '+esc(e.notes)+'</div>':'')+(e.lostReason?'<div class="alert bad">Lost reason: '+esc(e.lostReason)+'</div>':'')+
-      '<div class="bar"><button class="btn '+(r.quotes.length?'g':'q')+'" onclick="closeModal();openQuote('+jsq(e.enqNo)+')">📄 '+(r.quotes.length?'Quoted — open':'Quote')+'</button>'+
-      '<button class="btn o" onclick="closeModal();openFollowUp('+jsq(e.enqNo)+')">📅 Follow Up</button><button class="btn w" onclick="custWa('+jsq(e.enqNo)+')">💬 WA Customer</button>'+
-      '<button class="btn w" onclick="pmEnqWa('+jsq(e.enqNo)+')">📲 WA to PM</button>'+
-      (e.status!=='Lost Customer'?'<button class="btn v" onclick="orderPick('+jsq(e.enqNo)+')">📦 Order</button>':'')+
-      (!closed?'<button class="btn r" onclick="lostFromDetail('+jsq(e.enqNo)+')">✖ Lost</button>':'')+'</div>'+
-      '<div class="sec">Items</div><div class="tw"><table><tr><th>#</th><th>Product</th><th>Qty</th><th>Amount (₹)</th><th>Stock</th><th>Notes</th></tr>'+
-        r.items.map(function(i,k){ return '<tr><td>'+(k+1)+'</td><td><b>'+esc(i.product)+'</b></td><td>'+fmt(i.qty)+'</td><td>'+fmt(i.amount)+'</td><td>'+stockBadge(i.product,i.stock)+'</td><td>'+esc(i.notes)+'</td></tr>'; }).join('')+
-        '<tr class="tot"><td></td><td>Total</td><td>'+fmt(tq)+'</td><td>'+rs(ta)+'</td><td></td><td></td></tr></table></div>'+
-      (r.orders.length?'<div class="sec">Orders</div>'+r.orders.map(function(o){ return '<a class="lnk" onclick="openAccount('+jsq(o.orderNo)+')">'+esc(o.orderNo)+'</a> ('+esc(o.type)+', '+esc(o.status)+')'; }).join(' · '):'')+
-      '<div class="sec">✅ FMS — Planned / Actual / Delay</div>'+timelineTable(r.tasks)+
-      (r.quotes.length?'<div class="sec">Quotations</div>'+r.quotes.map(function(q){ return '<div>'+esc(q.quoteNo)+' · '+rs(q.total)+' · '+esc(q.at)+' · '+esc(q.by)+'</div>'; }).join(''):'')+
-      (r.followups.length?'<div class="sec">Follow-ups</div><div class="tw"><table><tr><th>When</th><th>Type</th><th>Notes</th><th>Next</th><th>By</th></tr>'+r.followups.map(function(f){ return '<tr><td class="nowrap">'+esc(f.at)+'</td><td>'+esc(f.type)+'</td><td>'+esc(f.notes)+'</td><td>'+esc(f.nextDate)+'</td><td>'+esc(f.by)+'</td></tr>'; }).join('')+'</table></div>':'')+
-      (r.history.length?'<details style="margin-top:10px"><summary class="lnk">Change history ('+r.history.length+')</summary><div class="tw"><table><tr><th>When</th><th>Ref</th><th>Field</th><th>Old</th><th>New</th><th>By</th></tr>'+
-        r.history.map(function(h){ return '<tr><td class="nowrap">'+esc(h.at)+'</td><td>'+esc(h.ref)+'</td><td>'+esc(h.field)+'</td><td class="small">'+esc(h.old)+'</td><td class="small">'+esc(h.now)+'</td><td>'+esc(h.by)+'</td></tr>'; }).join('')+'</table></div></details>':''),'');
-  },null,true);
-}
-function lostFromDetail(no){ if(needMe()) return; var reason=prompt('Why was the customer lost?'); if(!reason) return; api('setEnquiryStatus',[no,'Lost Customer',reason,me()],function(){ closeModal(); reload(); }); }
-function pmEnqWa(no){
+function manualDone(id){
   if(needMe()) return;
-  api('getEnquiry',[no],function(r){ var e=r.enq;
-    afterNewEnquiry(no,{customer:e.customer,phone:e.phone,place:e.place,platform:e.platform,priority:e.priority,staff:e.staff,notes:e.notes,items:r.items}); },null,true);
-}
-
-// ═══════════════════════════════════════════════════════════════════
-//  QUOTATION (printable, WhatsApp)
-// ═══════════════════════════════════════════════════════════════════
-var QD=null;
-function openQuote(no){
-  if(needMe()) return;
-  api('getQuoteData',[no],function(r){
-    QD=r; var s=B.settings;
-    var tpl=B.templates.length?'<select id="qTpl" onchange="applyTpl(this.value)"><option value="">📋 Standard quotation (template)…</option>'+B.templates.map(function(t){ return '<option value="'+t.id+'">'+esc(t.name)+'</option>'; }).join('')+'</select>':'';
-    openModal('<div class="mh"><h2>📄 Quotation — '+esc(r.enq.enqNo)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-      (r.lastQuote?'<div class="alert info">Last saved: <b>'+esc(r.lastQuote.quoteNo)+'</b> ('+rs(r.lastQuote.total)+', '+esc(r.lastQuote.at)+'). Saving again makes a new quotation number.</div>':'')+
-      '<div class="bar">'+tpl+'<span class="sp"></span><button class="btn g" id="qSave">💾 Save</button><button class="btn p" onclick="printQuote()">🖨 Save as PDF</button><button class="btn w" onclick="quoteWa()">💬 WhatsApp</button></div>'+
-      '<div class="qbox" id="qBox"><div class="co">'+esc(s.company_name)+'</div><div class="addr">'+esc(s.company_address)+'</div>'+
-      '<div class="meta"><b>GSTIN: '+esc(s.company_gstin)+'</b><b>MOB: '+esc(s.company_mobile)+'</b></div><div class="qt">QUOTATION</div>'+
-      '<div class="to"><div><b>TO:</b><br><b>NAME:</b> '+esc(r.enq.customer)+'<br><b>ADDRESS:</b> '+esc(r.enq.place)+'<br><b>PHONE NO:</b> '+esc(r.enq.phone)+'</div>'+
-      '<div><b>QUOTE#:</b> <span id="qNo">'+esc(r.lastQuote?r.lastQuote.quoteNo:'— (not saved)')+'</span><br><b>DATE:</b> <span id="qDate">'+esc(B.today)+'</span><br><b>ENQ#:</b> '+esc(r.enq.enqNo)+'</div></div>'+
-      '<p>Dear Sir / Madam, Mentioned below are the prices for requested goods.</p>'+
-      '<table class="qedit"><thead><tr><th>SL.NO</th><th>PARTICULARS</th><th>QTY</th><th>GST Rate</th><th>Rate</th><th>Net Value</th><th class="noprint"></th></tr></thead><tbody id="qBody"></tbody>'+
-      '<tfoot><tr><td colspan="5" class="r"><b>TOTAL</b></td><td class="r"><b id="qTot"></b></td><td class="noprint"></td></tr></tfoot></table>'+
-      '<button class="btn l s noprint" style="margin-top:6px" onclick="qAdd()">+ Add line</button>'+
-      '<div class="tc"><b>Declaration (T&amp;C Apply)</b><ol>'+String(s.quote_terms||'').split('\n').filter(Boolean).map(function(l){ return '<li>'+esc(l)+'</li>'; }).join('')+'</ol></div>'+
-      '<div class="bank"><b>BANK DETAILS:</b> (Cheque or Demand Draft to be issued in the name of '+esc(s.company_name)+')\n'+esc(s.bank_details)+'</div>'+
-      '<div class="sign">FOR '+esc(s.company_name)+'<br><br><br>(AUTHORISED SIGNATURE)</div></div>','md');
-    (r.items||[]).forEach(qAdd); if(!(r.items||[]).length) qAdd();
-    $('qSave').onclick=function(){
-      api('saveQuotation',[r.enq.enqNo,qItems(),me()],function(x){ $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
-    };
-  },null,true);
-}
-function qAdd(it){
-  it=it||{product:'',qty:1,gst:18,rate:''};
-  $('qBody').insertAdjacentHTML('beforeend','<tr><td class="qsl c"></td><td><input class="qp" list="prodList" maxlength="200" value="'+esc(it.product)+'"></td><td><input class="qq" type="number" min="0" step="any" value="'+esc(it.qty)+'" style="width:60px"></td>'+
-    '<td><select class="qg">'+[0,5,12,18,28].map(function(g){ return '<option'+(Number(it.gst)===g?' selected':'')+'>'+g+'</option>'; }).join('')+'</select></td>'+
-    '<td><input class="qr" type="number" min="0" step="any" value="'+esc(it.rate!=null?it.rate:it.amount)+'" style="width:100px"></td><td class="qn r"></td><td class="noprint"><button class="btn r s" onclick="this.closest(\'tr\').remove();qCalc()">✕</button></td></tr>');
-  qCalc();
-  $('qBody').querySelectorAll('input,select').forEach(function(el){ el.oninput=qCalc; el.onchange=qCalc; });
-}
-function qCalc(){
-  var t=0; $('qBody').querySelectorAll('tr').forEach(function(tr,i){ tr.querySelector('.qsl').textContent=i+1;
-    var n=(parseFloat(tr.querySelector('.qq').value)||0)*(parseFloat(tr.querySelector('.qr').value)||0); t+=n; tr.querySelector('.qn').textContent=fmt(n); });
-  $('qTot').textContent=rs(t);
-}
-function qItems(){ var out=[]; $('qBody').querySelectorAll('tr').forEach(function(tr){ var p=tr.querySelector('.qp').value.trim(); if(p) out.push({product:p,qty:tr.querySelector('.qq').value,gst:tr.querySelector('.qg').value,rate:tr.querySelector('.qr').value}); }); return out; }
-function applyTpl(id){ var t=B.templates.filter(function(x){ return String(x.id)===String(id); })[0]; if(!t) return; if(!confirm('Replace the lines with template "'+t.name+'"?')) return; $('qBody').innerHTML=''; t.items.forEach(qAdd); }
-/** Print / Save as PDF: a clean copy of the quotation without input boxes. */
-function printQuote(){
-  var box=$('qBox').cloneNode(true);
-  box.querySelectorAll('.noprint').forEach(function(n){ n.remove(); });
-  box.querySelectorAll('tbody tr').forEach(function(tr){
-    var v=function(c){ var el=tr.querySelector(c); return el?el.value:''; };
-    tr.querySelector('.qp').parentNode.textContent=v('.qp'); tr.querySelector('.qq').parentNode.textContent=v('.qq');
-    tr.querySelector('.qg').parentNode.textContent=v('.qg')+'%'; tr.querySelector('.qr').parentNode.textContent=fmt(v('.qr'));
+  withTask(id,function(t){
+    openSmall('<div class="mh"><h2>✔ '+esc(t.what)+'</h2><button class="x" onclick="closeSmall()">✕</button></div><p>'+esc(t.refNo)+' · '+esc(t.customer)+'</p>'+
+      '<div class="f"><label>Remarks</label><textarea id="mdRem" maxlength="500"></textarea></div><div class="acts"><button class="btn l" onclick="closeSmall()">Cancel</button><button class="btn g" id="mdGo">Mark Done</button></div>');
+    $('mdGo').onclick=function(){ api('markTaskDone',[id,$('mdRem').value,me()],function(){ closeSmall(); reload(); },this); };
   });
-  $('printArea').innerHTML=''; $('printArea').appendChild(box);
-  var old=document.title; document.title='Quotation '+$('qNo').textContent+' '+QD.enq.customer; window.print(); document.title=old;
 }
-function quoteWa(){
-  if(!QD) return;
-  var msg='Dear '+QD.enq.customer+',\n\nPlease find the attached quotation from *'+(B.settings.company_name||'Megatronics')+', Hubli*.\n\nFor any queries, feel free to call us.\n\nThank you!';
-  if(openWa(QD.enq.phone,msg)){ toast('WhatsApp opened — attach the PDF you saved','ok'); api('logWa',[QD.enq.enqNo,'QUOTE_WA',waPhone(QD.enq.phone),me()],null,null,true); }
-}
+function remind(id){ if(needMe()) return; api('taskReminder',[id,me()],function(r){ var w=r.wa; if(openWa(w.phone,w.text)) toast('WhatsApp opened for '+w.who,'ok'); },null,true); }
+function openRef(ref,enq){ if(/^ENQ/i.test(ref)) openEnq(ref); else openAccount(ref); }
 
 // ═══════════════════════════════════════════════════════════════════
-//  FOLLOW UP (enquiry) and CRM FOLLOW UP (after delivery)
+//  ENQUIRY LIST
 // ═══════════════════════════════════════════════════════════════════
-function fuHistory(rows){
-  return rows.length?'<div class="hist"><b>📋 Previous follow-ups</b><div class="tw" style="margin-top:6px"><table><tr><th>#</th><th>Date &amp; Time</th><th>Type</th><th>Notes</th><th>Next</th><th>Rating</th><th>By</th></tr>'+
-    rows.map(function(f,i){ return '<tr><td>'+(rows.length-i)+'</td><td class="nowrap">'+esc(f.at)+'</td><td>'+esc(f.type)+'</td><td>'+esc(f.notes)+'</td><td>'+esc(f.nextDate)+'</td><td>'+(f.rating?'⭐'.repeat(f.rating):'')+'</td><td>'+esc(f.by)+'</td></tr>'; }).join('')+'</table></div></div>':'';
+var EF=lsGet('ef')||{s:'',st:'',q:'',d:''};
+function pgEnq(){
+  $('app').innerHTML=head('Enquiry List')+'<div class="card"><div class="bar">'+
+    '<select id="efS" onchange="efSet()"><option value="">All Status</option>'+opts(B.enqStatuses,EF.s)+'<option value="__open"'+(EF.s==='__open'?' selected':'')+'>Open (not closed)</option></select>'+
+    '<select id="efSt" onchange="efSet()"><option value="">All Staff</option>'+opts(staffNames(),EF.st)+'</select>'+
+    '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date">'+
+    '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
+    '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date</th><th>Customer</th><th>Phone</th><th class="hide-m">Place</th><th class="hide-m">Platform</th><th class="hide-m">Staff</th>'+
+    '<th>Items &amp; Stock</th><th>FMS — current step</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="14" class="muted">Loading…</td></tr></tbody></table></div>'+
+    '<div id="enqMore"></div></div>';
+  var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
+  if(DATA.enq) drawEnq();
+  api('getEnquiries',[],function(r){ DATA.enq=r.rows; drawEnq(); },null,true);
 }
-function openFollowUp(no){
+function efSet(){ EF={s:$('efS').value,st:$('efSt').value,q:$('efQ').value.trim().toLowerCase(),d:$('efD').value}; lsSet('ef',EF); SHOW=150; drawEnq(); }
+function drawEnq(){
+  if(!$('enqBody')) return;
+  var rows=(DATA.enq||[]).filter(function(e){
+    if(EF.s==='__open'&&['Enquiry','Quotation Sent'].indexOf(e.status)<0) return false;
+    if(EF.s&&EF.s!=='__open'&&e.status!==EF.s) return false;
+    if(EF.st&&e.staff!==EF.st) return false;
+    if(EF.d&&e.date!==ymdToDmy(EF.d)) return false;
+    if(EF.q&&(e.enqNo+' '+e.customer+' '+e.phone+' '+e.place).toLowerCase().indexOf(EF.q)<0) return false;
+    return true;
+  });
+  var part=rows.slice(0,SHOW);
+  $('enqBody').innerHTML=part.length?part.map(enqRow).join(''):'<tr><td colspan="14" class="muted">No enquiries</td></tr>';
+  $('enqMore').innerHTML=rows.length>SHOW?'<div class="c" style="margin-top:10px"><button class="btn l" onclick="SHOW+=300;drawEnq()">Show more ('+(rows.length-SHOW)+' more)</button></div>':'<div class="small muted" style="margin-top:6px">'+rows.length+' enquiries</div>';
+}
+function enqRow(e){
+  var closed=['Ordered','Delivered','Lost Customer'].indexOf(e.status)>=0;
+  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span>'+(i.amount?' <span class="green">'+rs(i.amount)+'</span>':'')+' '+stockBadge(i.product,i.stock)+'</div>'; }).join('');
+  var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
+    '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
+  return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+'</td>'+
+    '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+'</td><td>'+esc(e.phone)+'</td>'+
+    '<td class="hide-m">'+esc(e.place)+'</td><td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m">'+esc(e.staff)+'</td><td>'+items+'</td>'+
+    '<td>'+(closed?'<span class="task none">'+(e.status==='Lost Customer'?'Closed — Lost':'Closed — Ordered')+'</span>':taskChip(e.task))+'</td>'+
+    '<td>'+(e.quoteNo?'<button class="btn g s" onclick="openQuote('+jsq(e.enqNo)+')">✅ Quoted</button>':'<button class="btn q s" onclick="openQuote('+jsq(e.enqNo)+')">📄 Quote</button>')+'</td>'+
+    '<td><button class="btn o s" onclick="openFollowUp('+jsq(e.enqNo)+')">📅 Follow Up'+(e.followups.n?' ('+e.followups.n+')':'')+'</button></td>'+
+    '<td><button class="btn w s" onclick="custWa('+jsq(e.enqNo)+')">💬 WA</button></td><td>'+status+'</td>'+
+    '<td>'+(e.status==='Lost Customer'?'':'<button class="btn v s" onclick="orderPick('+jsq(e.enqNo)+')">📦 Order</button>')+'</td></tr>';
+}
+function enqById(no){ var l=DATA.enq||[]; for(var i=0;i<l.length;i++) if(l[i].enqNo===no) return l[i]; return null; }
+function enqStatus(no,sel){
+  if(needMe()){ drawEnq(); return; }
+  var v=sel.value, reason='';
+  if(v==='Lost Customer'){ reason=prompt('Why was the customer lost?'); if(!reason){ drawEnq(); return; } }
+  api('setEnquiryStatus',[no,v,reason,me()],function(){ reload(); });
+}
+function custWa(no){
   if(needMe()) return;
-  openModal('<div class="mh"><h2>📅 Follow Up — '+esc(no)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-    '<div class="fg"><div class="f"><label>Follow Up Type</label><select id="fuT">'+opts(['Call','WhatsApp','Visit','Email'],'Call')+'</select></div>'+
-    '<div class="f"><label>Next Follow-up Date</label><input type="date" id="fuN"></div><div class="f full"><label>Remarks / Notes <span class="req">*</span></label><textarea id="fuR" maxlength="500" placeholder="e.g. Customer interested, will confirm tomorrow…"></textarea></div></div>'+
-    '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="fuGo">Save Follow Up</button></div><div id="fuH"></div>','md');
-  api('getFollowUps',[no],function(r){ if($('fuH')) $('fuH').innerHTML=fuHistory(r.rows); },null,true);
-  $('fuGo').onclick=function(){
-    if(!$('fuR').value.trim()) return toast('Remarks / Notes are required','err');
-    api('saveFollowUp',[no,{type:$('fuT').value,notes:$('fuR').value,nextDate:$('fuN').value},me()],function(){ closeModal(); reload(); },this);
+  var go2=function(e){
+    var msg='Dear '+e.customer+',\n\nThank you for visiting *'+(B.settings.company_name||'Megatronics')+', Hubli*!\n\nWe are working on your enquiry *'+e.enqNo+'* and will share the quotation shortly.\n\nFor any queries, feel free to call us.\n\nThank you,\n*'+(B.settings.company_name||'Megatronics')+', Hubli*';
+    if(openWa(e.phone,msg)) api('logWa',[e.enqNo,'CUST_WA',waPhone(e.phone),me()],function(){ reload(); },null,true);
   };
+  var e=enqById(no); if(e) return go2(e);
+  api('getEnquiry',[no],function(r){ go2(r.enq); },null,true);
 }
-function openCrm(orderNo){
+function orderPick(no){
   if(needMe()) return;
-  var rating=0;
-  openModal('<div class="mh"><h2>📅 Follow-Up / Rating — '+esc(orderNo)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-    '<div class="fg"><div class="f"><label>Follow-Up Type</label><select id="cT">'+opts(['Call','WhatsApp','Visit','Other'],'Call')+'</select></div>'+
-    '<div class="f"><label>Next Follow-up Date</label><input type="date" id="cN"></div>'+
-    '<div class="f full"><label>Notes <span class="req">*</span></label><textarea id="cR" maxlength="500" placeholder="What was discussed…"></textarea></div>'+
-    '<div class="f"><label>Rating</label><div class="stars" id="cS">'+[1,2,3,4,5].map(function(n){ return '<span data-n="'+n+'">★</span>'; }).join('')+'</div></div></div>'+
-    '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="cGo">Save</button></div><div id="cH"></div>','md');
-  document.querySelectorAll('#cS span').forEach(function(s){ s.onclick=function(){ rating=+s.getAttribute('data-n'); document.querySelectorAll('#cS span').forEach(function(x){ x.classList.toggle('on',+x.getAttribute('data-n')<=rating); }); }; });
-  api('getFollowUps',[orderNo],function(r){ if($('cH')) $('cH').innerHTML=fuHistory(r.rows); },null,true);
-  $('cGo').onclick=function(){
-    if(!$('cR').value.trim()) return toast('Notes are required','err');
-    api('saveCrmFollowUp',[orderNo,{type:$('cT').value,notes:$('cR').value,rating:rating,nextDate:$('cN').value},me()],function(){ closeModal(); reload(); },this);
-  };
+  var e=enqById(no), ex=e&&e.orders.length?'<div class="alert wn">'+esc(no)+' already has: '+e.orders.map(esc).join(', ')+'. A new order will be added.</div>':'';
+  openSmall('<div class="mh"><h2>Move to Order List</h2><button class="x" onclick="closeSmall()">✕</button></div><p><b>'+esc(no)+'</b>'+(e?' — '+esc(e.customer):'')+'</p>'+ex+
+    '<p class="small muted">Items come from the last quotation (or the enquiry). In Store is filled from IMS stock.</p>'+
+    '<div class="acts"><button class="btn l" onclick="closeSmall()">Cancel</button><button class="btn p" id="opR">Regular Order</button><button class="btn v" id="opP">Package Order</button></div>');
+  var mk=function(type,btn){ api('createOrder',[no,type,me()],function(r){ closeSmall(); closeModal(); reload(); pmOrderWa(r.orderNo); },btn); };
+  $('opR').onclick=function(){ mk('Regular',this); }; $('opP').onclick=function(){ mk('Package',this); };
 }
-
-// ═══════════════════════════════════════════════════════════════════
-//  ACCOUNT of one order: payments, delivered, bill on WhatsApp
-// ═══════════════════════════════════════════════════════════════════
-var CUR=null;
-function openAccount(orderNo){
-  openModal('<div class="muted">Loading '+esc(orderNo)+'…</div>','md');
+/** Send a new order to the Purchase Manager on WhatsApp. */
+function pmOrderWa(orderNo){
   api('getOrder',[orderNo],function(r){
-    var o=r.order, paid=r.payments.reduce(function(t,p){ return t+p.amount; },0), bal=Math.max(0,o.total-paid);
-    CUR={o:o,paid:paid,bal:bal,payments:r.payments};
-    openModal('<div class="mh"><h2>'+esc(o.customer)+' <span class="small muted">'+esc(o.phone)+'</span></h2><button class="x" onclick="closeModal()">✕</button></div>'+
-      '<div class="bar"><b>'+esc(o.orderNo)+'</b> · '+esc(o.type)+' · <a class="lnk" onclick="openEnq('+jsq(o.enqNo)+')">'+esc(o.enqNo)+'</a> · <span class="bd '+(o.status==='Delivered'?'ok':'wn')+'">'+esc(o.status)+'</span><span class="sp"></span>'+
-      (o.status!=='Delivered'?'<button class="btn g s" onclick="accDelivered()">✅ Mark Delivered</button>':'')+'<button class="btn l s" onclick="editOrder('+jsq(o.orderNo)+')">📦 Edit Order</button>'+
-      '<button class="btn l s" onclick="openEnquiryForm('+jsq(o.enqNo)+')">✏️ Edit Enq</button><button class="btn w s" onclick="billWa()">📲 WA Bill</button>'+(bal>0?'<button class="btn o s" onclick="balWa()">🔔 Balance reminder</button>':'')+
-      '<button class="btn l s" onclick="printBill()">🖨 PDF</button></div>'+
-      '<div class="kpis"><div class="kpi"><div class="n">'+rs(o.total)+'</div><div class="l">Total Billed</div></div><div class="kpi g"><div class="n">'+rs(paid)+'</div><div class="l">Received</div></div>'+
-      '<div class="kpi '+(bal>0?'r':'g')+'"><div class="n">'+rs(bal)+'</div><div class="l">Balance</div></div></div>'+
-      '<div class="sec">Items</div><div class="tw"><table><tr><th>#</th><th>Product</th><th>Qty</th><th>Rate</th><th class="r">Amount</th><th>Purchase</th></tr>'+
-        o.items.map(function(i,k){ return '<tr><td>'+(k+1)+'</td><td>'+esc(i.product)+'</td><td>'+fmt(i.qty)+'</td><td>'+fmt(i.amount)+'</td><td class="r">'+fmt(i.qty*i.amount)+'</td><td class="small">'+esc(i.purchaseStatus)+'</td></tr>'; }).join('')+'</table></div>'+
-      '<div class="sec">💳 Add Payment</div><div class="fg"><div class="f"><label>Date <span class="req">*</span></label><input type="date" id="pD" value="'+todayYmd()+'"></div>'+
-        '<div class="f"><label>Amount (₹) <span class="req">*</span></label><input type="number" id="pA" min="1" step="any" placeholder="'+(bal>0?bal:'')+'"></div>'+
-        '<div class="f"><label>Mode <span class="req">*</span></label><select id="pM">'+opts(B.lists.paymentModes,'','— Select —')+'</select></div>'+
-        '<div class="f"><label>Remarks</label><input id="pR" maxlength="200" placeholder="Advance / balance / ref no."></div></div>'+
-        '<div class="acts"><button class="btn g" id="pGo">Save Payment</button></div>'+
-      '<div class="sec">Payment History</div><div class="tw"><table><tr><th>#</th><th>Date</th><th class="r">Amount</th><th>Mode</th><th>By</th><th>Remarks</th><th>Saved at</th></tr>'+
-        (r.payments.map(function(p,k){ return '<tr><td>'+(k+1)+'</td><td>'+esc(p.date)+'</td><td class="r green"><b>'+rs(p.amount)+'</b></td><td>'+esc(p.mode)+'</td><td>'+esc(p.by)+'</td><td>'+esc(p.note)+'</td><td class="small">'+esc(p.at)+'</td></tr>'; }).join('')||'<tr><td colspan="7" class="muted">No payments yet</td></tr>')+'</table></div>'+
-      '<div class="sec">✅ FMS — Planned / Actual / Delay</div>'+timelineTable(r.tasks),'md');
-    $('pGo').onclick=function(){
-      if(needMe()) return;
-      if(!(parseFloat($('pA').value)>0)) return toast('Enter the amount','err');
-      if(!$('pM').value) return toast('Choose the payment mode','err');
-      api('addPayment',[o.orderNo,{date:$('pD').value,amount:$('pA').value,mode:$('pM').value,remarks:$('pR').value},me()],function(){ openAccount(o.orderNo); if(PAGE!=='tasks') reload(); else refreshTaskCount(); },this);
-    };
-  },null,true);
-}
-function accDelivered(){ if(needMe()) return; if(!confirm('Mark '+CUR.o.orderNo+' as Delivered? This can not be undone.')) return;
-  api('updateOrder',[CUR.o.orderNo,'status','Delivered',me()],function(){ openAccount(CUR.o.orderNo); reload(); }); }
-function billText(){
-  var o=CUR.o, c=B.settings.company_name||'Megatronics';
-  return 'Dear *'+o.customer+'*,\n\nHere is your payment summary from *'+c+', Hubli*:\n\n*Order:* '+o.orderNo+' ('+o.enqNo+')\n*Total Billed:* ₹'+fmt(o.total)+'\n*Received:* ₹'+fmt(CUR.paid)+'\n*Balance Due:* ₹'+fmt(CUR.bal)+
-    '\n\n*Payments:*'+(CUR.payments.length?CUR.payments.map(function(p,i){ return '\n  '+(i+1)+'. '+p.date+' — ₹'+fmt(p.amount)+' ('+p.mode+')'; }).join(''):'\n  (No payments recorded yet)')+'\n\nThank you for your business!\n*'+c+', Hubli*';
-}
-function billWa(){ if(needMe()) return; if(openWa(CUR.o.phone,billText())) api('logWa',[CUR.o.orderNo,'BILL_WA',waPhone(CUR.o.phone),me()],null,null,true); }
-function balWa(){
-  if(needMe()) return; var o=CUR.o, c=B.settings.company_name||'Megatronics';
-  var msg='Dear '+o.customer+',\n\nThis is a friendly reminder from *'+c+', Hubli*.\n\nOrder No: '+o.orderNo+'\nTotal Billed: ₹'+fmt(o.total)+'\nAmount Received: ₹'+fmt(CUR.paid)+'\nBalance Due: ₹'+fmt(CUR.bal)+'\n\nKindly arrange the payment at your earliest convenience.\n\nThank you! 🙏';
-  if(openWa(o.phone,msg)) api('logWa',[o.orderNo,'BAL_WA',waPhone(o.phone),me()],null,null,true);
-}
-function printBill(){
-  var o=CUR.o, s=B.settings;
-  $('printArea').innerHTML='<div class="qbox"><div class="co">'+esc(s.company_name)+'</div><div class="addr">'+esc(s.company_address)+' | Payment Summary</div><div class="qt">PAYMENT SUMMARY</div>'+
-    '<p><b>Customer:</b> '+esc(o.customer)+' ('+esc(o.phone)+')<br><b>Order:</b> '+esc(o.orderNo)+' &nbsp; <b>Enquiry:</b> '+esc(o.enqNo)+'<br><b>Date:</b> '+esc(B.today)+'</p>'+
-    '<table><tr><th>Summary</th><th>Amount (Rs.)</th></tr><tr><td>Total Billed</td><td class="r">'+fmt(o.total)+'</td></tr><tr><td>Amount Received</td><td class="r">'+fmt(CUR.paid)+'</td></tr><tr><td><b>Balance Due</b></td><td class="r"><b>'+fmt(CUR.bal)+'</b></td></tr></table>'+
-    '<p><b>Payment History</b></p><table><tr><th>#</th><th>Date</th><th>Amount</th><th>Mode</th><th>Recorded By</th></tr>'+CUR.payments.map(function(p,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(p.date)+'</td><td class="r">'+fmt(p.amount)+'</td><td>'+esc(p.mode)+'</td><td>'+esc(p.by)+'</td></tr>'; }).join('')+'</table>'+
-    '<p class="c" style="margin-top:18px">Thank you for your business — '+esc(s.company_name)+', Hubli</p></div>';
-  window.print();
-}
-
-// ═══════════════════════════════════════════════════════════════════
-//  EDIT ORDER ITEMS
-// ═══════════════════════════════════════════════════════════════════
-function editOrder(orderNo){
-  if(needMe()) return;
-  api('getOrder',[orderNo],function(r){
-    var o=r.order;
-    openModal('<div class="mh"><h2>✏️ Edit Order '+esc(o.orderNo)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
-      '<div class="fg"><div class="f"><label>Customer Name</label><input id="oN" maxlength="120" value="'+esc(o.customer)+'"></div><div class="f"><label>Phone</label><input id="oP" maxlength="20" value="'+esc(o.phone)+'"></div>'+
-      '<div class="f"><label>Place</label><input id="oPl" maxlength="120" value="'+esc(o.place)+'"></div><div class="f"><label>Order Type</label><input value="'+esc(o.type)+'" readonly></div></div>'+
-      '<div class="sec">Products / Items</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div>'+
-      '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button><p class="small muted">Removed lines are kept in the history (never deleted).</p>'+
-      '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="oSave">💾 Save Changes</button></div>','');
-    o.items.forEach(function(i){ addItem({product:i.product,qty:i.qty,amount:i.amount,notes:''}); $('itBody').lastChild.setAttribute('data-id',i.id); });
-    $('oSave').onclick=function(){
-      var items=[]; document.querySelectorAll('#itBody tr').forEach(function(tr){ var p=tr.querySelector('.ip').value.trim(); if(p) items.push({id:tr.getAttribute('data-id')||'',product:p,qty:tr.querySelector('.iq').value,amount:tr.querySelector('.ia').value}); });
-      if(!items.length) return toast('Add at least one product','err');
-      api('editOrderItems',[o.orderNo,{customer:$('oN').value,phone:$('oP').value,place:$('oPl').value,items:items},me()],function(){ closeModal(); reload(); },this);
-    };
+    var o=r.order, pm=B.settings.pm_whatsapp;
+    var msg='*New '+o.type+' Order – '+o.orderNo+'*\n━━━━━━━━━━━━━━━━\n*Enq:* '+o.enqNo+'\n*Customer:* '+o.customer+'\n*Phone:* '+o.phone+'\n*Place:* '+o.place+'\n━━━━━━━━━━━━━━━━\n*Items:*\n'+
+      o.items.map(function(i,k){ return (k+1)+'. '+i.product+' x '+i.qty+' (In store: '+i.inStore+', To order: '+i.toOrder+')'; }).join('\n')+'\n━━━━━━━━━━━━━━━━\n_'+(B.settings.company_name||'Megatronics')+'_';
+    openSmall('<div class="mh"><h2>📦 Order '+esc(o.orderNo)+' created</h2><button class="x" onclick="closeSmall()">✕</button></div><pre class="wa">'+esc(msg)+'</pre>'+
+      (pm?'':'<div class="alert wn">Add the Purchase Manager WhatsApp in Setup → Company & Lists.</div>')+
+      '<div class="acts"><button class="btn l" onclick="closeSmall()">Skip</button>'+(pm?'<button class="btn w" id="pmGo">Send to Purchase Manager</button>':'')+'</div>');
+    if(pm) $('pmGo').onclick=function(){ openWa(pm,msg); api('logWa',[o.orderNo,'PM_WA',waPhone(pm),me()],function(){ reload(); },null,true); closeSmall(); };
   },null,true);
 }
 
 // ═══════════════════════════════════════════════════════════════════
-//  DAILY REPORT
+//  REGULAR / PACKAGE ORDERS — order to delivery (per item)
 // ═══════════════════════════════════════════════════════════════════
-var RP={from:todayYmd(),to:todayYmd()}, REP=null;
-function rpShort(k){
-  var t=new Date(Date.now()+330*60000), y=t.getUTCFullYear(), m=t.getUTCMonth(), d=t.getUTCDate(), dow=(t.getUTCDay()+6)%7, f=function(x){ return x.toISOString().slice(0,10); };
-  var map={today:[new Date(Date.UTC(y,m,d)),new Date(Date.UTC(y,m,d))],yesterday:[new Date(Date.UTC(y,m,d-1)),new Date(Date.UTC(y,m,d-1))],week:[new Date(Date.UTC(y,m,d-dow)),new Date(Date.UTC(y,m,d))],
-           month:[new Date(Date.UTC(y,m,1)),new Date(Date.UTC(y,m,d))],lastmonth:[new Date(Date.UTC(y,m-1,1)),new Date(Date.UTC(y,m,0))],year:[new Date(Date.UTC(y,0,1)),new Date(Date.UTC(y,m,d))]}[k];
-  RP={from:f(map[0]),to:f(map[1])}; pgReport();
+var OQ='';
+function pgOrders(type,find){
+  OQ=find||'';
+  $('app').innerHTML=head(type+' Orders — Order to Delivery','<label class="small"><input type="checkbox" id="oDel" onchange="loadOrders()"> show delivered</label>')+
+    '<div class="card"><div class="bar"><input id="oQ" placeholder="🔍 Order / Enq / customer…" value="'+esc(OQ)+'" style="flex:1;min-width:200px"></div>'+
+    '<div class="tw"><table><thead><tr><th>Ord / Enq</th><th>Customer</th><th>FMS — current step</th><th>Product</th><th>Qty</th><th>Quote ₹</th><th>In Store</th><th>To Order</th>'+
+    '<th>Purchase Status</th><th>Stock ETA</th><th>Stock@Store</th><th>Delivery Date</th><th>Status</th></tr></thead><tbody id="oBody"><tr><td colspan="13" class="muted">Loading…</td></tr></tbody></table></div></div>';
+  var t; $('oQ').oninput=function(){ clearTimeout(t); t=setTimeout(function(){ OQ=$('oQ').value.trim().toLowerCase(); drawOrders(); },250); };
+  OQ=OQ.toLowerCase();
+  loadOrders();
 }
-function pgReport(){
-  $('app').innerHTML=head('Business Report','<button class="btn g s" onclick="printReport()">🖨 Print / PDF</button><button class="btn l s" onclick="reportExcel()">📊 Excel</button><button class="btn w s" onclick="reportWa()">📲 Send to Owner</button>')+
-    '<div class="card"><div class="bar"><label class="small">From <input type="date" id="rF" value="'+RP.from+'"></label><label class="small">To <input type="date" id="rT" value="'+RP.to+'"></label>'+
-    '<button class="btn p s" onclick="RP={from:$(\'rF\').value,to:$(\'rT\').value};pgReport()">Load</button>'+
-    [['today','Today'],['yesterday','Yesterday'],['week','This Week'],['month','This Month'],['lastmonth','Last Month'],['year','This Year']].map(function(x){ return '<button class="pill" onclick="rpShort(\''+x[0]+'\')">'+x[1]+'</button>'; }).join('')+
-    '</div></div><div id="rBody" class="card muted">Loading…</div>';
-  api('getReport',[RP.from,RP.to],function(r){ REP=r; $('rBody').className='card'; $('rBody').innerHTML=reportHtml(r); },null,true);
-}
-function reportHtml(r){
-  var s=r.summary, k=function(n,l,c){ return '<div class="kpi '+(c||'')+'"><div class="n">'+n+'</div><div class="l">'+l+'</div></div>'; };
-  var pendT=function(type){ var l=r.pending.filter(function(p){ return p.type===type; });
-    return '<div class="sec">'+(type==='Regular'?'📦':'🎁')+' '+type+' Orders ('+l.length+')</div><div class="tw"><table><tr><th>Order No.</th><th>Customer</th><th>Product</th><th>Qty</th><th>In Store</th><th>To Order</th><th>Status</th><th>ETA</th></tr>'+
-      (l.map(function(p){ return '<tr><td>'+esc(p.orderNo)+'</td><td>'+esc(p.customer)+'</td><td>'+esc(p.product)+'</td><td>'+fmt(p.qty)+'</td><td>'+fmt(p.inStore)+'</td><td class="red"><b>'+fmt(p.toOrder)+'</b></td><td class="'+(p.status==='To order'?'red':'orange')+'">'+esc(p.status)+'</td><td>'+esc(p.eta)+'</td></tr>'; }).join('')||'<tr><td colspan="8" class="muted">Nothing pending</td></tr>')+'</table></div>'; };
-  return '<h3 style="margin-top:0">📊 Business Report <span class="muted small">'+esc(r.from)+(r.from!==r.to?' to '+esc(r.to):'')+'</span></h3>'+
-    '<div class="kpis">'+k(s.enquiries,'New Enquiries')+k(s.orders,'Orders Placed','v')+k(rs(s.advance),'Payments Received','g')+k(s.delivered+' ('+rs(s.deliveredValue)+')','Delivered','g')+'</div>'+
-    '<div class="sec">✅ FMS — Steps per person</div><div class="tw"><table><tr><th>Person</th><th>Done</th><th>On time</th><th>Late</th><th>Hours late</th><th>Pending now</th><th>Late now</th><th>Score</th></tr>'+
-      (r.fms.map(function(x){ return '<tr><td><b>'+esc(x.who)+'</b></td><td>'+x.done+'</td><td class="green">'+x.onTime+'</td><td class="red">'+x.late+'</td><td>'+x.delayHrs+'</td><td>'+x.pending+'</td><td>'+(x.lateNow?'<b class="red">'+x.lateNow+'</b>':0)+'</td><td>'+(x.score==null?'—':x.score+'%')+'</td></tr>'; }).join('')||'<tr><td colspan="8" class="muted">No steps</td></tr>')+'</table></div>'+
-    '<div class="sec red">🔴 Late tasks right now ('+r.lateTasks.length+')</div><div class="tw"><table><tr><th>Person</th><th>Ref</th><th>Customer</th><th>Step</th><th>Planned</th><th>Late by (h)</th></tr>'+
-      (r.lateTasks.map(function(t){ return '<tr><td><b>'+esc(t.who)+'</b></td><td>'+esc(t.refNo)+'</td><td>'+esc(t.customer)+'</td><td>'+t.stepNo+'. '+esc(t.what)+'</td><td>'+esc(t.planned)+'</td><td class="red"><b>'+t.lateBy+'</b></td></tr>'; }).join('')||'<tr><td colspan="6" class="muted">No late tasks 🎉</td></tr>')+'</table></div>'+
-    (r.doneLate.length?'<div class="sec">⏱ Finished late in this period ('+r.doneLate.length+')</div><div class="tw"><table><tr><th>Person</th><th>Ref</th><th>Step</th><th>Planned</th><th>Actual</th><th>Delay (h)</th></tr>'+
-      r.doneLate.map(function(t){ return '<tr><td>'+esc(t.who)+'</td><td>'+esc(t.refNo)+'</td><td>'+t.stepNo+'. '+esc(t.what)+'</td><td>'+esc(t.planned)+'</td><td>'+esc(t.actual)+'</td><td class="red">+'+t.delay+'</td></tr>'; }).join('')+'</table></div>':'')+
-    '<div class="sec">📋 Enquiry Details ('+r.enquiries.length+')</div><div class="tw"><table><tr><th>#</th><th>Date</th><th>Enq No.</th><th>Customer</th><th>Phone</th><th>Staff</th><th>Status</th><th>Products</th></tr>'+
-      (r.enquiries.map(function(e,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(e.date)+'</td><td>'+esc(e.enqNo)+'</td><td>'+esc(e.customer)+'</td><td>'+esc(e.phone)+'</td><td>'+esc(e.staff)+'</td><td>'+esc(e.status)+'</td><td class="small">'+esc(e.items)+'</td></tr>'; }).join('')||'<tr><td colspan="8" class="muted">No enquiries</td></tr>')+'</table></div>'+
-    '<div class="sec">👥 Sales Co-ordinator Performance</div><div class="tw"><table><tr><th>Staff</th><th>Enq</th><th>F-Up</th><th>Quot</th><th>Total</th></tr>'+
-      r.staff.map(function(x){ return '<tr><td>'+esc(x.staff)+'</td><td>'+x.enq+'</td><td>'+x.fu+'</td><td>'+x.quot+'</td><td><b>'+x.total+'</b></td></tr>'; }).join('')+'</table></div>'+
-    '<div class="sec">🛒 Pending Procurement List</div>'+pendT('Regular')+pendT('Package');
-}
-function printReport(){ if(!REP) return; $('printArea').innerHTML='<div style="padding:10px">'+reportHtml(REP)+'</div>'; window.print(); }
-function reportWa(){
-  if(!REP) return; if(needMe()) return;
-  var ow=B.settings.owner_whatsapp; if(!ow) return toast('Add the Owner WhatsApp number in Setup → Company & Lists','err');
-  var r=REP, s=r.summary;
-  var msg='📊 *'+(B.settings.company_name||'Megatronics')+' — Business Report*\n'+r.from+(r.from!==r.to?' to '+r.to:'')+'\n━━━━━━━━━━━━━━━━\n'+
-    '📋 New Enquiries: *'+s.enquiries+'*\n📦 Orders: *'+s.orders+'* (Reg '+s.regular+' | Pkg '+s.package+')\n💰 Payments: *₹'+fmt(s.advance)+'*\n✅ Delivered: *'+s.delivered+'* (₹'+fmt(s.deliveredValue)+')\n'+
-    '━━━━━━━━━━━━━━━━\n*FMS (done / on time / late now)*\n'+r.fms.map(function(x){ return '• '+x.who+': '+x.done+' / '+x.onTime+' / '+(x.lateNow?'🔴'+x.lateNow:'0')+(x.score!=null?' ('+x.score+'%)':''); }).join('\n')+
-    (r.lateTasks.length?'\n━━━━━━━━━━━━━━━━\n🔴 *Late now ('+r.lateTasks.length+')*\n'+r.lateTasks.slice(0,25).map(function(t){ return '• '+t.who+': '+t.refNo+' '+t.what+' (+'+t.lateBy+'h)'; }).join('\n'):'')+
-    '\n━━━━━━━━━━━━━━━━\n🛒 Pending procurement: '+r.pending.length+' items';
-  if(openWa(ow,msg)) api('logWa',['','REPORT_WA',waPhone(ow),me()],null,null,true);
-}
-
-// ═══════════════════════════════════════════════════════════════════
-//  EXCEL (opens in Excel; one sheet per table)
-// ═══════════════════════════════════════════════════════════════════
-function xmlEsc(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function excelFile(name,sheets){
-  var x='<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+
-    '<Styles><Style ss:ID="h"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1A4FA0" ss:Pattern="Solid"/></Style></Styles>';
-  Object.keys(sheets).forEach(function(sn){
-    var rows=sheets[sn]||[], cols=rows.length?Object.keys(rows[0]):['(empty)'];
-    x+='<Worksheet ss:Name="'+xmlEsc(sn.slice(0,31))+'"><Table><Row>'+cols.map(function(c){ return '<Cell ss:StyleID="h"><Data ss:Type="String">'+xmlEsc(c)+'</Data></Cell>'; }).join('')+'</Row>'+
-      rows.map(function(r){ return '<Row>'+cols.map(function(c){ var v=r[c], n=typeof v==='number'||(typeof v==='string'&&/^-?\d+(\.\d+)?$/.test(v)&&v.length<15&&!/^0\d/.test(v));
-        return '<Cell><Data ss:Type="'+(n?'Number':'String')+'">'+xmlEsc(v)+'</Data></Cell>'; }).join('')+'</Row>'; }).join('')+'</Table></Worksheet>';
+function loadOrders(){ var type=PAGE; api('getOrders',[type,$('oDel')&&$('oDel').checked],function(r){ if(PAGE!==type) return; DATA.orders=r.rows; drawOrders(); },null,true); }
+function drawOrders(){
+  var rows=(DATA.orders||[]).filter(function(o){ return !OQ||(o.orderNo+' '+o.enqNo+' '+o.customer+' '+o.phone).toLowerCase().indexOf(OQ)>=0; });
+  if(!rows.length){ $('oBody').innerHTML='<tr><td colspan="13" class="muted">No orders</td></tr>'; return; }
+  var ps=B.purchaseStatuses, h='';
+  rows.forEach(function(o){
+    var n=Math.max(1,o.items.length), del=o.status==='Delivered', dis=del?' disabled':'';
+    var allChecked=o.items.length&&o.items.every(function(i){ return i.checked; });
+    o.items.forEach(function(i,k){
+      var psCls=i.purchaseStatus==='To order'?'red':i.purchaseStatus==='Ordered'?'orange':'green';
+      h+='<tr>';
+      if(k===0) h+='<td rowspan="'+n+'"><a class="lnk" onclick="openAccount('+jsq(o.orderNo)+')">'+esc(o.orderNo)+'</a><br><a class="lnk" onclick="openEnq('+jsq(o.enqNo)+')">'+esc(o.enqNo)+'</a><br>'+
+        '<button class="btn g s" style="margin-top:4px" onclick="editOrder('+jsq(o.orderNo)+')">✏ Edit Items</button>'+
+        (del?'':'<br><button class="btn '+(allChecked?'l':'p')+' s" style="margin-top:4px" onclick="stockChecked('+jsq(o.orderNo)+')">'+(allChecked?'✔ Stock checked':'☐ Stock checked?')+'</button>')+'</td>'+
+        '<td rowspan="'+n+'"><b>'+esc(o.customer)+'</b><div class="small muted">'+esc(o.phone)+'</div><div class="small muted">'+esc(o.place)+'</div></td>'+
+        '<td rowspan="'+n+'">'+(del?'<span class="task none">Delivered '+esc(o.deliveredAt)+'</span>':taskChip(o.task,'All steps done'))+'</td>';
+      h+='<td><b>'+esc(i.product)+'</b><br>'+stockBadge(i.product,i.stock)+'</td><td class="c">'+fmt(i.qty)+'</td><td class="green nowrap">'+(i.amount?rs(i.amount):'—')+'</td>'+
+        '<td><input class="n" type="number" min="0" step="any" value="'+esc(i.inStore)+'"'+dis+' onchange="oiSet('+i.id+',\'inStore\',this.value)"></td>'+
+        '<td class="c"><b class="'+(i.toOrder>0?'red':'green')+'">'+fmt(i.toOrder)+'</b></td>'+
+        '<td><select class="'+psCls+'"'+dis+' onchange="oiSet('+i.id+',\'purchaseStatus\',this.value)">'+opts(ps,i.purchaseStatus)+'</select></td>'+
+        '<td><input class="d" type="date" value="'+esc(dmyToYmd(i.eta))+'"'+dis+' onchange="oiSet('+i.id+',\'eta\',this.value)"></td>'+
+        '<td><input style="width:90px" maxlength="100" value="'+esc(i.stockAtStore)+'"'+dis+' onchange="oiSet('+i.id+',\'stockAtStore\',this.value)"></td>';
+      if(k===0) h+='<td rowspan="'+n+'"><input class="d" type="date" value="'+esc(dmyToYmd(o.deliveryDate))+'"'+dis+' onchange="oSet('+jsq(o.orderNo)+',\'deliveryDate\',this.value)"></td>'+
+        '<td rowspan="'+n+'"><select'+dis+' onchange="oSet('+jsq(o.orderNo)+',\'status\',this.value,this)">'+opts(B.orderStatuses,o.status)+'</select></td>';
+      h+='</tr>';
+    });
+    if(!o.items.length) h+='<tr><td>'+esc(o.orderNo)+'</td><td colspan="12" class="muted">No items — press Edit Items</td></tr>';
   });
-  x+='</Workbook>';
-  var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([x],{type:'application/vnd.ms-excel'})); a.download=name; document.body.appendChild(a); a.click();
-  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },2000);
+  $('oBody').innerHTML=h;
 }
-function exportExcel(){ toast('Preparing Excel…','info'); api('exportAll',[],function(r){ excelFile('Megatronics_Data_'+todayYmd()+'.xls',r.sheets); toast('Excel downloaded','ok'); },null,true); }
-function reportExcel(){
-  if(!REP) return; var r=REP;
-  excelFile('Report_'+RP.from+'_'+RP.to+'.xls',{Summary:[r.summary],FMS_People:r.fms,Late_Now:r.lateTasks.map(function(t){ return {who:t.who,ref:t.refNo,customer:t.customer,step:t.stepNo+'. '+t.what,planned:t.planned,late_hrs:t.lateBy}; }),
-    Enquiries:r.enquiries,Staff:r.staff,Procurement:r.pending});
+function oiSet(id,field,v){ if(needMe()){ drawOrders(); return; } api('updateOrderItem',[id,field,v,me()],function(){ loadOrders(); refreshTaskCount(); },null,true); }
+function oSet(no,field,v,sel){
+  if(needMe()){ drawOrders(); return; }
+  if(field==='status'&&v==='Delivered'&&!confirm('Mark '+no+' as Delivered? This can not be undone.')){ drawOrders(); return; }
+  api('updateOrder',[no,field,v,me()],function(r){ toast(r.message,'ok'); loadOrders(); refreshTaskCount(); },null,true);
 }
+function stockChecked(no){ if(needMe()) return; if(!confirm('Confirm: In Store / To Order of every item in '+no+' is checked?')) return; api('markStockChecked',[no,me()],function(){ loadOrders(); refreshTaskCount(); }); }
+
+// ═══════════════════════════════════════════════════════════════════
+//  ACCOUNTS
+// ═══════════════════════════════════════════════════════════════════
+var AQ='';
+function pgAcc(){
+  $('app').innerHTML=head('Accounts')+'<div id="accSum"></div><div class="card"><div class="bar"><input id="aQ" placeholder="🔍 Search customer / Enq / Order…" value="'+esc(AQ)+'" style="flex:1">'+
+    '<select id="aF" onchange="drawAcc()"><option value="active">Active orders</option><option value="due">Balance due</option><option value="all">All orders</option></select></div><div id="accList" class="muted">Loading…</div></div>';
+  var t; $('aQ').oninput=function(){ clearTimeout(t); t=setTimeout(function(){ AQ=$('aQ').value.trim().toLowerCase(); drawAcc(); },250); };
+  api('getAccounts',[],function(r){ DATA.acc=r.rows; drawAcc(); },null,true);
+}
+function drawAcc(){
+  var all=DATA.acc||[], f=$('aF')?$('aF').value:'active';
+  var act=all.filter(function(a){ return a.status!=='Delivered'; });
+  var sum=function(l,k){ return l.reduce(function(t,a){ return t+a[k]; },0); };
+  $('accSum').innerHTML='<div class="card" style="background:var(--pr);color:#fff;display:flex;gap:20px;flex-wrap:wrap"><span>Accounts — Active Orders</span><span>Billed: <b>'+rs(sum(act,'total'))+'</b></span>'+
+    '<span>Received: <b>'+rs(sum(act,'paid'))+'</b></span><span style="color:#fecaca">Balance: <b>'+rs(sum(act,'balance'))+'</b></span><span style="opacity:.8">All orders balance: <b>'+rs(sum(all,'balance'))+'</b></span></div>';
+  var rows=all.filter(function(a){
+    if(f==='active'&&a.status==='Delivered') return false; if(f==='due'&&a.balance<=0) return false;
+    return !AQ||(a.customer+' '+a.orderNo+' '+a.enqNo+' '+a.phone+' '+a.status).toLowerCase().indexOf(AQ)>=0; });
+  $('accList').className=''; $('accList').innerHTML='<div class="tw"><table><tr><th>Customer</th><th>Order / Enq</th><th>Status</th><th>FMS — current step</th><th class="r">Billed</th><th class="r">Received</th><th class="r">Balance</th></tr>'+
+    (rows.map(function(a){ return '<tr style="cursor:pointer" onclick="openAccount('+jsq(a.orderNo)+')"><td><b>'+esc(a.customer)+'</b><div class="small muted">'+esc(a.phone)+'</div></td><td>'+esc(a.orderNo)+' · '+esc(a.enqNo)+'</td>'+
+      '<td><span class="bd '+(a.status==='Delivered'?'ok':'wn')+'">'+esc(a.status==='Delivered'?'Delivered':'Active')+'</span></td><td>'+(a.status==='Delivered'&&!a.task?'':taskChip(a.task,'—'))+'</td>'+
+      '<td class="r">'+rs(a.total)+'</td><td class="r green">'+rs(a.paid)+'</td><td class="r">'+(a.balance>0?'<b class="red">'+rs(a.balance)+'</b>':'<b class="green">✔ Paid</b>')+'</td></tr>'; }).join('')||'<tr><td colspan="7" class="muted">No orders</td></tr>')+'</table></div>';
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  SALES DATA (delivered orders)
+// ═══════════════════════════════════════════════════════════════════
+function pgSales(){
+  $('app').innerHTML=head('Sales Data — Delivered Orders')+'<div class="card"><div class="bar"><input id="sQ" placeholder="🔍 Search…" style="flex:1"></div><div id="sList" class="muted">Loading…</div></div>';
+  var t; $('sQ').oninput=function(){ clearTimeout(t); t=setTimeout(drawSales,250); };
+  api('getSales',[],function(r){ DATA.sales=r.rows; drawSales(); },null,true);
+}
+function drawSales(){
+  var q=($('sQ').value||'').trim().toLowerCase();
+  var rows=(DATA.sales||[]).filter(function(s){ return !q||(s.customer+' '+s.phone+' '+s.orderNo+' '+s.enqNo).toLowerCase().indexOf(q)>=0; });
+  $('sList').className=''; $('sList').innerHTML='<div class="tw"><table><tr><th>Enq No.</th><th>Order</th><th>Date</th><th>Customer</th><th>Phone</th><th>Products</th><th class="r">Total (₹)</th><th class="r">Collected (₹)</th><th class="r">Balance (₹)</th><th>Rating</th><th>FMS</th><th>Follow Up</th><th>CRM WA</th></tr>'+
+    (rows.map(function(s){ return '<tr><td><a class="lnk" onclick="openEnq('+jsq(s.enqNo)+')">'+esc(s.enqNo)+'</a></td><td><a class="lnk" onclick="openAccount('+jsq(s.orderNo)+')">'+esc(s.orderNo)+'</a></td><td class="nowrap">'+esc(s.date)+'</td>'+
+      '<td><b>'+esc(s.customer)+'</b></td><td>'+esc(s.phone)+'</td><td class="small">'+s.items.map(function(i){ return esc(i.product)+' x'+fmt(i.qty); }).join('<br>')+'</td>'+
+      '<td class="r"><b>'+rs(s.total)+'</b></td><td class="r green">'+rs(s.paid)+'</td><td class="r '+(s.balance>0?'red':'green')+'"><b>'+rs(s.balance)+'</b></td>'+
+      '<td>'+(s.crm.rating?'⭐'.repeat(s.crm.rating):'—')+'</td><td>'+(s.task?taskChip(s.task):'<span class="task none">'+(s.crm.n?'Follow-up done':'—')+'</span>')+'</td>'+
+      '<td><button class="btn o s" onclick="openCrm('+jsq(s.orderNo)+')">📅 Follow Up'+(s.crm.n?' ('+s.crm.n+')':'')+'</button></td><td><button class="btn w s" onclick="crmWa('+jsq(s.orderNo)+')">💬 CRM WA</button></td></tr>'; }).join('')||
+      '<tr><td colspan="13" class="muted">No delivered orders yet</td></tr>')+'</table></div>';
+}
+function saleById(no){ var l=DATA.sales||[]; for(var i=0;i<l.length;i++) if(l[i].orderNo===no) return l[i]; return null; }
+function crmWa(no){
+  if(needMe()) return;
+  var send=function(s){
+    var msg='Dear '+s.customer+',\n\nThank you for purchasing from *'+(B.settings.company_name||'Megatronics')+', Hubli*! 🙏\n\nWe hope you are happy with your '+(s.items.map(function(i){ return i.product; }).join(', ')||'products')+'.\n\nPlease share your feedback — it helps us serve you better. For any service need, just reply here or call us.\n\nThank you,\n*'+(B.settings.company_name||'Megatronics')+', Hubli*';
+    if(openWa(s.phone,msg)) api('logWa',[s.orderNo,'CRM_WA',waPhone(s.phone),me()],function(){ if(PAGE==='sales'||PAGE==='tasks') reload(); },null,true);
+  };
+  var s=saleById(no); if(s) return send(s);
+  api('getSales',[],function(r){ DATA.sales=r.rows; var x=saleById(no); if(x) send(x); else toast('Order is not delivered yet','err'); },null,true);
+}
+
+// start once every screen file is loaded
+document.addEventListener('DOMContentLoaded',boot);
