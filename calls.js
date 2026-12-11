@@ -21,8 +21,10 @@
  *     duration) after it closes the task with the real call time.
  *   • A connected call also counts for Enquiry FMS steps set to
  *     "Talked to customer on phone".
- *   • Calls from before the sheet was connected ("nz_since") are recorded
- *     and counted, but do NOT create tasks or start FMS (no fake "late").
+ *   • Every caller's enquiry runs the Enquiry FMS (like a typed enquiry); for
+ *     older calls the first deadline is counted from the import time.
+ *   • Missed-call "Call back" tasks are made only for calls after the sheet
+ *     was connected ("nz_since") — old missed calls are just counted.
  *   • Staff, owner and Purchase Manager numbers and the "Ignore numbers" list are skipped.
  * ═══════════════════════════════════════════════════════════════════════
  */
@@ -130,8 +132,9 @@ async function syncCalls(ctx, user, fetchFn) {
     const ignore = new Set(phoneList(st.nz_ignore).concat(pre.staff.map((x) => x.phone).filter(Boolean), phoneList(st.owner_whatsapp), phoneList(st.pm_whatsapp)));
     const fresh = list.filter((c) => !pre.known.has(c.id) && !ignore.has(c.phone));
     if (!fresh.length) {
-      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' rows in sheet)');
-      return { success: true, message: 'No new calls.', counters };
+      const started = await ensureFms(ctx, b0(pre), counters);
+      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' rows in sheet)' + (started ? ' — Enquiry FMS started for ' + started + ' enquiries' : ''));
+      return { success: true, message: 'No new calls.' + (started ? ' Enquiry FMS started for ' + started + ' enquiries.' : ''), counters };
     }
     // 3) "since": calls before the sheet was first connected are history (counted, no tasks)
     let since = L.parseTs(st.nz_since);
@@ -159,8 +162,9 @@ async function syncCalls(ctx, user, fetchFn) {
       }
       if (k + BATCH < phones.length) await note('Reading… ' + Math.min(k + BATCH, total) + ' of ' + total + ' customers done (' + counters.calls + ' calls, ' + counters.newEnq + ' new enquiries)');
     }
+    const started = await ensureFms(ctx, b, counters);
     const msg = counters.calls + ' new calls read at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
-                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back';
+                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back' + (started ? ', Enquiry FMS started for ' + started + ' older enquiries' : '');
     await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, user || 'System'); await L.log(db, ctx, 'NODZO_SYNC', msg, user || 'System'); return { success: true }; }, true);
     return { success: true, message: msg, counters };
   } catch (e) {
@@ -170,6 +174,35 @@ async function syncCalls(ctx, user, fetchFn) {
   } finally {
     running = false;
   }
+}
+
+/** Settings bundle used by the FMS engine. */
+function b0(pre) { return { st: pre.st, hol: pre.hol, staff: pre.staff, steps: pre.steps, cal: L.makeCalendar(pre.st, pre.hol) }; }
+
+/**
+ * Every open enquiry (Enquiry / Quotation Sent) must be in the Enquiry FMS.
+ * Enquiries made from older calls (before this rule) get their steps now —
+ * the deadline is counted from now, so they don't all show up as "late".
+ * Done in batches of 50 so the app stays free for staff.
+ */
+async function ensureFms(ctx, b, counters) {
+  if (!(b.steps.ENQ || []).length) return 0;
+  let started = 0;
+  for (let round = 0; round < 200; round++) {
+    const r = await withTx(async (db) => {
+      const rows = (await db.query(`select e.enq_no, e.customer from mgx.enquiries e
+                                    where e.status in ('Enquiry','Quotation Sent')
+                                      and not exists (select 1 from mgx.tasks t where t.flow='ENQ' and t.ref_no=e.enq_no)
+                                    order by e.created_at limit 50`)).rows;
+      for (const e of rows) await E.startFlow(db, b, ctx, 'ENQ', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 'Nodzo');
+      return { success: true, n: rows.length };
+    }, true);
+    if (!r.success || !r.n) break;
+    started += r.n;
+    if (r.n < 50) break;
+  }
+  if (counters) counters.fmsStarted = started;
+  return started;
 }
 
 /** Save one batch of customers: few database trips for the whole batch (bulk inserts). */
@@ -193,7 +226,7 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
                      staff: staffName, at: new Date(first.ms).toISOString(),
                      notes: 'Created automatically from Nodzo call log (' + (DIR_LABEL[first.direction] || first.direction) + ' call ' + L.fmtTs(first.ms) + ')' });
       enqOf[phone] = { enq_no: enqNo, status: 'Enquiry', customer: name || ('Caller ' + phone), isNew: true };
-      if (first.ms >= o.since) startFms.push(phone);           // live calls start the Enquiry FMS; old history does not
+      startFms.push(phone);                                     // every caller is an Enquiry FMS record (deadline counted from now)
     } else {
       enqOf[phone] = { enq_no: enq.enq_no, status: enq.status, customer: enq.customer, isNew: false };
       if (name && /^Caller \d{10}$/.test(enq.customer)) {     // first time we learn the caller's name
