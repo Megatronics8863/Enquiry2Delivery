@@ -497,5 +497,17 @@ function crmWa(no){
   api('getSales',[],function(r){ DATA.sales=r.rows; var x=saleById(no); if(x) send(x); else toast('Order is not delivered yet','err'); },null,true);
 }
 
+/**
+ * SPEED: lists refresh themselves every minute (new Nodzo calls, other people's saves)
+ * — only when this tab is visible, no window is open and nobody is typing.
+ */
+setInterval(function(){
+  if(!B||document.hidden||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
+  var a=document.activeElement; if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.id!=='efQ') return;
+  if(PAGE==='enq') api('getEnquiries',[],function(r){ keep('enq',r.rows); if(PAGE==='enq') drawEnq(); },null,true);
+  else if(PAGE==='tasks') api('getTasks',[],function(r){ TASKS=r; lsSet('d_tasks',r); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
+  else refreshTaskCount();
+},60000);
+
 // start once every screen file is loaded
 document.addEventListener('DOMContentLoaded',boot);
