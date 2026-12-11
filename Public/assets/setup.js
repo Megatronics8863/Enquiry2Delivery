@@ -174,7 +174,7 @@ function setNodzo(){
   var col=function(id,label,v){ return '<div class="f"><label>'+label+'</label><input id="'+id+'" maxlength="2" value="'+esc(v)+'"></div>'; };
   $('sBody').innerHTML='<div class="alert info"><b>How it works:</b> every caller (phone number) becomes <b>one enquiry</b> in the Enquiry List and all their calls are counted on it. '+
     'A <b>missed</b> call opens a “Call back” task (Missed Call FMS — set WHO / WHEN in FMS Steps). When Nodzo shows a connected incoming or outgoing call to that customer, the task closes by itself with the real call time. '+
-    'Calls from before you save this link are counted but do not create tasks. The app reads the sheet every 10 minutes and never changes it. '+
+    'Every caller&rsquo;s enquiry runs the Enquiry FMS (for older calls the deadline is counted from the import time). Missed calls from before you saved this link are only counted — no call-back task. The app reads the sheet every 10 minutes and never changes it. '+
     'Share the sheet as <b>Anyone with the link → Viewer</b>.</div>'+
     '<div class="fg"><div class="f full"><label>Nodzo sheet link</label><input id="nzU" value="'+esc(s.nz_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"></div>'+
     col('nzD','Date & Time column',s.nz_date_col)+col('nzA','Agent Name column',s.nz_agent_col)+col('nzP','Customer Phone column',s.nz_phone_col)+col('nzN','Customer Name column',s.nz_name_col)+
