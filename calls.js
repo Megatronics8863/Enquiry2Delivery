@@ -30,7 +30,7 @@ const crypto = require('crypto');
 const L = require('./lib');
 const E = require('./engine');
 const IMS = require('./ims');
-const { withTx } = require('./db');
+const { withTx, withRead } = require('./db');
 
 const DIR_LABEL = { missed: 'Missed', inbound: 'Incoming', outbound: 'Outgoing', no_answer: 'No answer' };
 
@@ -94,122 +94,170 @@ function readCalls(text, st, staffNames) {
 }
 
 let running = false;
+const BATCH = 100;                 // customers (phone numbers) per save — keeps every save short
+
 /**
  * Read the Nodzo sheet and update enquiries / calls / missed-call tasks.
- * fetchFn can be replaced in tests. Returns {success, message}.
+ * Works in batches of 100 customers: each batch is saved on its own (all or nothing for
+ * that batch), so a big first import never blocks the app and progress is never lost.
+ * fetchFn can be replaced in tests. Returns {success, message, counters}.
  */
 async function syncCalls(ctx, user, fetchFn) {
-  if (running) return { success: false, error: 'Calls are already being read — wait a moment.' };
+  if (running) return { success: true, message: 'Calls are already being read in the background — check "Last read" in a minute.' };
   running = true;
+  const counters = { calls: 0, newEnq: 0, tasks: 0, callbacks: 0 };
+  const note = (msg) => withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, 'System'); return { success: true }; }, true);
   try {
-    const pre = await withTx(async (db) => {
-      const st = await L.settings(db), staff = await L.staffList(db);
-      const known = new Set((await db.query('select call_id from mgx.calls')).rows.map((r) => r.call_id));
-      return { success: true, st, staff, known };
-    }, false);
+    // 1) what is already stored + settings (read only)
+    const pre = await withRead(async (db) => {
+      const [st, staff, hol, steps, known] = await Promise.all([L.settings(db), L.staffList(db), L.holidays(db), E.loadSteps(db),
+        db.query('select call_id from mgx.calls')]);
+      return { success: true, st, staff, hol, steps, known: new Set(known.rows.map((r) => r.call_id)) };
+    });
     if (!pre.success) return pre;
     const st = pre.st;
     if (!IMS.csvUrl(st.nz_url)) return { success: false, error: 'Nodzo sheet link is not set (Setup → Nodzo Calls).' };
+    const staffNames = pre.staff.filter((x) => x.active).map((x) => x.name);
+    // 2) read the sheet
     let list;
-    const staffNames = pre.staff.filter((s) => s.active).map((s) => s.name);
     try { list = readCalls(await IMS.fetchSheet(st.nz_url, fetchFn), st, staffNames); }
     catch (e) {
       const msg = 'Nodzo read failed: ' + String(e.message || e).slice(0, 200);
-      await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, 'System'); return { success: true }; }, true);
+      await note(msg);
       return { success: false, error: msg };
     }
     // skipped: Ignore list + every staff number + owner + Purchase Manager (internal calls are not enquiries)
-    const ignore = new Set(phoneList(st.nz_ignore).concat(pre.staff.map((s) => s.phone).filter(Boolean), phoneList(st.owner_whatsapp), phoneList(st.pm_whatsapp)));
-    const fresh = list.filter((c) => !pre.known.has(c.id) && !ignore.has(c.phone)).slice(0, 5000);
+    const ignore = new Set(phoneList(st.nz_ignore).concat(pre.staff.map((x) => x.phone).filter(Boolean), phoneList(st.owner_whatsapp), phoneList(st.pm_whatsapp)));
+    const fresh = list.filter((c) => !pre.known.has(c.id) && !ignore.has(c.phone));
     if (!fresh.length) {
-      await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', 'No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' rows in sheet)', 'System'); return { success: true }; }, true);
-      return { success: true, message: 'No new calls.' };
+      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' rows in sheet)');
+      return { success: true, message: 'No new calls.', counters };
     }
-    return await withTx(async (db) => {
-      const s2 = await L.settings(db), hol = await L.holidays(db), staffNow = await L.staffList(db), steps = await E.loadSteps(db);
-      const b = { st: s2, hol, staff: staffNow, steps, cal: L.makeCalendar(s2, hol) };
-      let since = L.parseTs(s2.nz_since);
-      if (since === null) { since = L.nowMs(); await L.setSetting(db, 'nz_since', L.fmtTs(since), 'System'); }
-      const platforms = L.listOf(s2.platforms);
-      const platform = platforms.indexOf(s2.nz_platform) >= 0 ? s2.nz_platform : (platforms.indexOf('Phone') >= 0 ? 'Phone' : platforms[0] || 'Phone');
-      const newDays = Math.max(0, parseInt(s2.nz_new_days, 10) || 30) * 864e5;
-      const counters = { calls: 0, newEnq: 0, tasks: 0, callbacks: 0 };
-
-      // group by phone (each phone = one customer)
-      const byPhone = {};
-      fresh.forEach((c) => { (byPhone[c.phone] = byPhone[c.phone] || []).push(c); });
-      for (const phone of Object.keys(byPhone)) {
-        const calls = byPhone[phone];
-        const first = calls[0], name = (calls.find((c) => c.name) || {}).name || '';
-        // 1) which enquiry? latest one of this number, unless it is closed and old
-        let enq = (await db.query('select enq_no, status, customer, created_at, updated_at from mgx.enquiries where phone=$1 order by created_at desc limit 1', [phone])).rows[0];
-        const closed = enq && ['Ordered', 'Delivered', 'Lost Customer'].indexOf(enq.status) >= 0;
-        if (!enq || (closed && first.ms - L.toMs(enq.updated_at) > newDays)) {
-          const enqNo = await nextEnqNo(db, s2);
-          const staffName = first.staff || staffNames[0] || '';
-          await db.query(`insert into mgx.enquiries(enq_no, enq_date, customer, phone, place, platform, staff, priority, notes, added_by, status, created_by, updated_by)
-                          values ($1,$2,$3,$4,'',$5,$6,'',$7,$6,'Enquiry','Nodzo','Nodzo')`,
-            [enqNo, L.fmtDate(first.ms).split('-').reverse().join('-'), name || ('Caller ' + phone), phone, platform, staffName,
-             'Created automatically from Nodzo call log (' + (DIR_LABEL[first.direction] || first.direction) + ' call ' + L.fmtTs(first.ms) + ')']);
-          await E.event(db, enqNo, 'NEW_ENQUIRY', 'Nodzo');
-          await L.log(db, ctx, 'NODZO_ENQUIRY', enqNo + ' | ' + (name || phone) + ' | ' + phone, 'Nodzo');
-          enq = { enq_no: enqNo, status: 'Enquiry', customer: name || ('Caller ' + phone) };
-          counters.newEnq++;
-          // live calls start the Enquiry FMS like a typed enquiry; old history does not
-          if (first.ms >= since) await E.startFlow(db, b, ctx, 'ENQ', enqNo, { enq_no: enqNo, customer: enq.customer }, 'Nodzo');
-        } else if (name && /^Caller \d{10}$/.test(enq.customer)) {
-          await db.query("update mgx.enquiries set customer=$2, updated_at=now(), updated_by='Nodzo' where enq_no=$1", [enq.enq_no, name]);
-          await L.hist(db, enq.enq_no, 'customer', enq.customer, name, 'Nodzo');
-          await db.query('update mgx.tasks set customer=$2 where ref_no=$1 or enq_no=$1', [enq.enq_no, name]);
-          enq.customer = name;
-        }
-        // 2) store the calls (append-only; an already stored Call ID is never changed)
-        await db.query(`insert into mgx.calls(call_id, call_at, phone, customer_name, agent, staff, direction, duration_sec, call_status, call_type, ai_score, lead_score, sentiment, summary, enq_no)
-                        select x.id, to_timestamp(x.ms/1000.0), x.phone, x.name, x.agent, x.staff, x.direction, x.duration, x.status, x.type, x.ai, x.lead, x.sentiment, x.summary, $2
-                        from jsonb_to_recordset($1::jsonb) as x(id text, ms bigint, phone text, name text, agent text, staff text, direction text, duration int,
-                             status text, type text, ai text, lead text, sentiment text, summary text)
-                        on conflict (call_id) do nothing`, [JSON.stringify(calls), enq.enq_no]);
-        counters.calls += calls.length;
-        // 3) FMS — only for calls after the sheet was connected
-        for (const c of calls) {
-          if (c.ms < since) continue;
-          if (c.direction === 'missed' && b.steps.CALL.length) {
-            const open = await db.query("select 1 from mgx.tasks where flow='CALL' and ref_no=$1 and status='Pending' limit 1", [enq.enq_no]);
-            if (!open.rowCount) {
-              await E.openTask(db, b, 'CALL', enq.enq_no, { enq_no: enq.enq_no, customer: enq.customer }, 1, c.ms);
-              counters.tasks++;
-            }
-          } else if (connected(c)) {
-            // missed-call task done by this call (only if the call came after the missed call)
-            const lastMissed = L.toMs((await db.query("select max(call_at) m from mgx.calls where enq_no=$1 and direction='missed'", [enq.enq_no])).rows[0].m);
-            const t = (await db.query("select * from mgx.tasks where flow='CALL' and ref_no=$1 and status='Pending' order by id desc limit 1 for update", [enq.enq_no])).rows[0];
-            if (t && lastMissed && c.ms >= lastMissed) {
-              await E.finishTask(db, b, t, 'Done', c.staff || 'Nodzo', (DIR_LABEL[c.direction] || '') + ' call ' + mmss(c.duration) + ' at ' + L.fmtTs(c.ms), c.ms);
-              counters.callbacks++;
-              if (t.step_no < b.steps.CALL.length) await E.openTask(db, b, 'CALL', enq.enq_no, t, t.step_no + 1, c.ms);
-            }
-            // counts for Enquiry FMS steps "Talked to customer on phone"
-            await E.event(db, enq.enq_no, 'CALL_TALK', c.staff || 'Nodzo');
-            await E.advance(db, b, ctx, 'ENQ', enq.enq_no, c.staff || 'Nodzo');
-          }
-        }
+    // 3) "since": calls before the sheet was first connected are history (counted, no tasks)
+    let since = L.parseTs(st.nz_since);
+    if (since === null) {
+      since = L.nowMs();
+      await withTx(async (db) => { await L.setSetting(db, 'nz_since', L.fmtTs(since), 'System'); return { success: true }; }, true);
+    }
+    const b = { st, hol: pre.hol, staff: pre.staff, steps: pre.steps, cal: L.makeCalendar(st, pre.hol) };
+    const platforms = L.listOf(st.platforms);
+    const platform = platforms.indexOf(st.nz_platform) >= 0 ? st.nz_platform : (platforms.indexOf('Phone') >= 0 ? 'Phone' : platforms[0] || 'Phone');
+    const newDays = Math.max(0, parseInt(st.nz_new_days, 10) || 30) * 864e5;
+    // group by phone (each phone = one customer), oldest first caller first
+    const byPhone = {};
+    fresh.forEach((c) => { (byPhone[c.phone] = byPhone[c.phone] || []).push(c); });
+    const phones = Object.keys(byPhone).sort((a, c) => byPhone[a][0].ms - byPhone[c][0].ms);
+    const total = phones.length;
+    // 4) one short save per batch
+    for (let k = 0; k < phones.length; k += BATCH) {
+      const part = phones.slice(k, k + BATCH);
+      const r = await withTx((db) => saveBatch(db, ctx, b, part, byPhone, { since, platform, newDays, staffNames }, counters), true);
+      if (!r.success) {
+        const msg = 'Stopped after ' + counters.calls + ' calls (' + counters.newEnq + ' new enquiries): ' + r.error + ' — press "Read calls now" to continue.';
+        await note(msg);
+        return { success: false, error: msg };
       }
-      const msg = counters.calls + ' new calls read at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
-                  counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back';
-      await L.setSetting(db, 'nz_last_result', msg, user || 'System');
-      await L.log(db, ctx, 'NODZO_SYNC', msg, user || 'System');
-      return { success: true, message: msg, counters };
-    }, true);
+      if (k + BATCH < phones.length) await note('Reading… ' + Math.min(k + BATCH, total) + ' of ' + total + ' customers done (' + counters.calls + ' calls, ' + counters.newEnq + ' new enquiries)');
+    }
+    const msg = counters.calls + ' new calls read at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
+                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back';
+    await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, user || 'System'); await L.log(db, ctx, 'NODZO_SYNC', msg, user || 'System'); return { success: true }; }, true);
+    return { success: true, message: msg, counters };
   } catch (e) {
-    return { success: false, error: 'Reading calls failed: ' + String(e.message || e).slice(0, 200) };
+    const msg = 'Reading calls failed: ' + String(e.message || e).slice(0, 200);
+    try { await note(msg); } catch (e2) { /* ignore */ }
+    return { success: false, error: msg };
   } finally {
     running = false;
   }
 }
-async function nextEnqNo(db, st) {
+
+/** Save one batch of customers: few database trips for the whole batch (bulk inserts). */
+async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
+  // latest enquiry of every phone in the batch — one trip
+  const latest = {};
+  (await db.query(`select distinct on (phone) enq_no, phone, status, customer, updated_at from mgx.enquiries
+                   where phone = any($1::text[]) order by phone, created_at desc`, [phones])).rows.forEach((r) => { latest[r.phone] = r; });
+  // decide: link to existing enquiry, or make a new one
+  let nextN = null;
+  const newRows = [], enqOf = {}, startFms = [];
+  for (const phone of phones) {
+    const calls = byPhone[phone], first = calls[0], name = (calls.find((c) => c.name) || {}).name || '';
+    const enq = latest[phone];
+    const closed = enq && ['Ordered', 'Delivered', 'Lost Customer'].indexOf(enq.status) >= 0;
+    if (!enq || (closed && first.ms - L.toMs(enq.updated_at) > o.newDays)) {
+      if (nextN === null) nextN = await nextEnqN(db, b.st);
+      const enqNo = 'ENQ' + String(nextN++).padStart(4, '0');
+      const staffName = first.staff || o.staffNames[0] || '';
+      newRows.push({ enq_no: enqNo, enq_date: L.fmtDate(first.ms).split('-').reverse().join('-'), customer: name || ('Caller ' + phone), phone,
+                     staff: staffName, at: new Date(first.ms).toISOString(),
+                     notes: 'Created automatically from Nodzo call log (' + (DIR_LABEL[first.direction] || first.direction) + ' call ' + L.fmtTs(first.ms) + ')' });
+      enqOf[phone] = { enq_no: enqNo, status: 'Enquiry', customer: name || ('Caller ' + phone), isNew: true };
+      if (first.ms >= o.since) startFms.push(phone);           // live calls start the Enquiry FMS; old history does not
+    } else {
+      enqOf[phone] = { enq_no: enq.enq_no, status: enq.status, customer: enq.customer, isNew: false };
+      if (name && /^Caller \d{10}$/.test(enq.customer)) {     // first time we learn the caller's name
+        await db.query("update mgx.enquiries set customer=$2, updated_at=now(), updated_by='Nodzo' where enq_no=$1", [enq.enq_no, name]);
+        await L.hist(db, enq.enq_no, 'customer', enq.customer, name, 'Nodzo');
+        await db.query('update mgx.tasks set customer=$2 where ref_no=$1 or enq_no=$1', [enq.enq_no, name]);
+        enqOf[phone].customer = name;
+      }
+    }
+  }
+  if (newRows.length) {
+    // new enquiries + their "new enquiry" action + history line — three trips for the whole batch
+    await db.query(`insert into mgx.enquiries(enq_no, enq_date, customer, phone, place, platform, staff, priority, notes, added_by, status, created_at, created_by, updated_by)
+                    select x.enq_no, x.enq_date::date, x.customer, x.phone, '', $2, x.staff, '', x.notes, x.staff, 'Enquiry', x.at::timestamptz, 'Nodzo', 'Nodzo'
+                    from jsonb_to_recordset($1::jsonb) as x(enq_no text, enq_date text, customer text, phone text, staff text, at text, notes text)`,
+      [JSON.stringify(newRows), o.platform]);
+    await db.query(`insert into mgx.events(ref_no, kind, done_by) select x, 'NEW_ENQUIRY', 'Nodzo' from unnest($1::text[]) as x`, [newRows.map((x) => x.enq_no)]);
+    await db.query(`insert into mgx.action_log(action, details, user_name, ip, device)
+                    select 'NODZO_ENQUIRY', x.enq_no || ' | ' || x.customer || ' | ' || x.phone, 'Nodzo', $2, $3 from jsonb_to_recordset($1::jsonb) as x(enq_no text, customer text, phone text)`,
+      [JSON.stringify(newRows), (ctx && ctx.ip) || '', (ctx && ctx.device) || '']);
+    counters.newEnq += newRows.length;
+  }
+  // all calls of the batch — one trip (append-only; a stored Call ID is never changed)
+  const rows = [];
+  phones.forEach((p) => byPhone[p].forEach((c) => rows.push(Object.assign({ enq: enqOf[p].enq_no }, c))));
+  await db.query(`insert into mgx.calls(call_id, call_at, phone, customer_name, agent, staff, direction, duration_sec, call_status, call_type, ai_score, lead_score, sentiment, summary, enq_no)
+                  select x.id, to_timestamp(x.ms/1000.0), x.phone, x.name, x.agent, x.staff, x.direction, x.duration, x.status, x.type, x.ai, x.lead, x.sentiment, x.summary, x.enq
+                  from jsonb_to_recordset($1::jsonb) as x(id text, ms bigint, phone text, name text, agent text, staff text, direction text, duration int,
+                       status text, type text, ai text, lead text, sentiment text, summary text, enq text)
+                  on conflict (call_id) do nothing`, [JSON.stringify(rows)]);
+  counters.calls += rows.length;
+  // FMS — only for calls after the sheet was connected (live calls); history makes no tasks
+  for (const phone of phones) {
+    const e = enqOf[phone];
+    if (startFms.indexOf(phone) >= 0) await E.startFlow(db, b, ctx, 'ENQ', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 'Nodzo');
+    for (const c of byPhone[phone]) {
+      if (c.ms < o.since) continue;
+      if (c.direction === 'missed' && b.steps.CALL.length) {
+        const open = await db.query("select 1 from mgx.tasks where flow='CALL' and ref_no=$1 and status='Pending' limit 1", [e.enq_no]);
+        if (!open.rowCount) {
+          await E.openTask(db, b, 'CALL', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 1, c.ms);
+          counters.tasks++;
+        }
+      } else if (connected(c)) {
+        // missed-call task done by this call (only if the call came after the missed call)
+        const lastMissed = L.toMs((await db.query("select max(call_at) m from mgx.calls where enq_no=$1 and direction='missed' and call_at <= to_timestamp($2/1000.0)", [e.enq_no, c.ms])).rows[0].m);
+        const t = (await db.query("select * from mgx.tasks where flow='CALL' and ref_no=$1 and status='Pending' order by id desc limit 1 for update", [e.enq_no])).rows[0];
+        if (t && lastMissed && c.ms >= lastMissed) {
+          await E.finishTask(db, b, t, 'Done', c.staff || 'Nodzo', (DIR_LABEL[c.direction] || '') + ' call ' + mmss(c.duration) + ' at ' + L.fmtTs(c.ms), c.ms);
+          counters.callbacks++;
+          if (t.step_no < b.steps.CALL.length) await E.openTask(db, b, 'CALL', e.enq_no, t, t.step_no + 1, c.ms);
+        }
+        // counts for Enquiry FMS steps "Talked to customer on phone"
+        await E.event(db, e.enq_no, 'CALL_TALK', c.staff || 'Nodzo');
+        await E.advance(db, b, ctx, 'ENQ', e.enq_no, c.staff || 'Nodzo');
+      }
+    }
+  }
+  return { success: true };
+}
+/** Next free enquiry number (as a number). */
+async function nextEnqN(db, st) {
   const r = await db.query("select coalesce(max(substring(enq_no from '(\\d+)$')::bigint),0) m from mgx.enquiries where enq_no like 'ENQ%'");
-  const next = Math.max(parseInt(st.next_ENQ, 10) || 1, (Number(r.rows[0].m) || 0) + 1);
-  return 'ENQ' + String(next).padStart(4, '0');
+  return Math.max(parseInt(st.next_ENQ, 10) || 1, (Number(r.rows[0].m) || 0) + 1);
 }
 
 module.exports = { syncCalls, readCalls, dirKey, durSec, DIR_LABEL, parseAgentMap, phoneList };
