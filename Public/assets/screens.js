@@ -183,6 +183,10 @@ function drawDash(r){
       k(c.purchasePending,'Purchase Pending','r','Items still to order',"go('Regular')")+k(c.stockOrdered,'Stock Ordered','a','In transit – ETA to store',"go('Regular')")+
       k(c.reachedStore,'Reached Store','g','Awaiting customer delivery',"go('Regular')")+k(c.deliveryDue,'Customer Delivery Due','r','Within 7 days',"go('Regular')")+
       k(c.etaOverdue,'ETA Overdue','r','Stock not reached on ETA',"go('Regular')")+k(c.lost,'Lost Customers','r','',"go('enq')")+'</div>';
+    if(r.calls){ var cl=r.calls;
+      h+='<div class="sec">📞 Calls (Nodzo)</div><div class="kpis">'+k(cl.total,'Total Calls','','',"go('enq')")+k(cl.incoming,'Incoming','g')+k(cl.outgoing,'Outgoing','v')+
+        k(cl.missed,'Missed','r')+k(cl.noAnswer,'No answer','a','Customer did not pick up')+
+        k(cl.callbackPending,'Call back pending','r',cl.callbackLate+' late now',"EF={s:'__cb',st:'',q:'',d:''};lsSet('ef',EF);go('enq')")+'</div>'; }
     var pl=Object.keys(r.platforms).map(function(p){ return '<div class="kpi" style="border-top-color:#0ea5e9"><div class="n" style="font-size:20px">'+r.platforms[p]+'</div><div class="l">'+esc(p)+'</div></div>'; }).join('');
     h+='<div class="sec">📞 Enquiries by Platform</div><div class="kpis">'+(pl||'<span class="muted">No data</span>')+'</div>';
     h+='<div class="sec">✅ FMS — who finishes on time</div><div class="tw"><table><tr><th>Person</th><th>Steps done</th><th>On time</th><th>Late</th><th>Hours late (total)</th><th>Pending now</th><th>Late now</th><th style="min-width:160px">On-time score</th></tr>'+
@@ -265,6 +269,8 @@ function taskAction(id){
       case 'PAYMENT': case 'BALANCE_ZERO': return openAccount(o);
       case 'STOCK_CHECKED': case 'PO_PLACED': case 'ETA_SET': case 'STOCK_REACHED': case 'DELIVERED':
         return go(t.flow==='REG'?'Regular':'Package',o);
+      case 'CALLBACK': case 'CALL_TALK': return openEnq(e);
+      case 'FU_OR_CALL': return openFollowUp(e);
       case 'CRM_FOLLOWUP': return openCrm(o);
       case 'CRM_WA': return crmWa(o);
       case 'MANUAL': return manualDone(id);
@@ -289,7 +295,8 @@ function openRef(ref,enq){ if(/^ENQ/i.test(ref)) openEnq(ref); else openAccount(
 var EF=lsGet('ef')||{s:'',st:'',q:'',d:''};
 function pgEnq(){
   $('app').innerHTML=head('Enquiry List')+'<div class="card"><div class="bar">'+
-    '<select id="efS" onchange="efSet()"><option value="">All Status</option>'+opts(B.enqStatuses,EF.s)+'<option value="__open"'+(EF.s==='__open'?' selected':'')+'>Open (not closed)</option></select>'+
+    '<select id="efS" onchange="efSet()"><option value="">All Status</option>'+opts(B.enqStatuses,EF.s)+'<option value="__open"'+(EF.s==='__open'?' selected':'')+'>Open (not closed)</option><option value="__cb"'+(EF.s==='__cb'?' selected':'')+'>☎ Missed call — call back</option>'+
+    '<option value="__nz"'+(EF.s==='__nz'?' selected':'')+'>📞 Made from Nodzo calls</option></select>'+
     '<select id="efSt" onchange="efSet()"><option value="">All Staff</option>'+opts(staffNames(),EF.st)+'</select>'+
     '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date">'+
     '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
@@ -305,7 +312,9 @@ function drawEnq(){
   if(!$('enqBody')) return;
   var rows=(DATA.enq||[]).filter(function(e){
     if(EF.s==='__open'&&['Enquiry','Quotation Sent'].indexOf(e.status)<0) return false;
-    if(EF.s&&EF.s!=='__open'&&e.status!==EF.s) return false;
+    if(EF.s==='__cb'&&!e.callTask) return false;
+    if(EF.s==='__nz'&&!e.fromNodzo) return false;
+    if(EF.s&&EF.s.charAt(0)!=='_'&&e.status!==EF.s) return false;
     if(EF.st&&e.staff!==EF.st) return false;
     if(EF.d&&e.date!==ymdToDmy(EF.d)) return false;
     if(EF.q&&(e.enqNo+' '+e.customer+' '+e.phone+' '+e.place).toLowerCase().indexOf(EF.q)<0) return false;
@@ -321,13 +330,22 @@ function enqRow(e){
   var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
     '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
   return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+'</td>'+
-    '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+'</td><td>'+esc(e.phone)+'</td>'+
+    '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+(e.fromNodzo?'<div class="small muted">📞 from Nodzo</div>':'')+'</td>'+
+    '<td>'+esc(e.phone)+callBadge(e)+'</td>'+
     '<td class="hide-m">'+esc(e.place)+'</td><td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m">'+esc(e.staff)+'</td><td>'+items+'</td>'+
     '<td>'+(closed?'<span class="task none">'+(e.status==='Lost Customer'?'Closed — Lost':'Closed — Ordered')+'</span>':taskChip(e.task))+'</td>'+
     '<td>'+(e.quoteNo?'<button class="btn g s" onclick="openQuote('+jsq(e.enqNo)+')">✅ Quoted</button>':'<button class="btn q s" onclick="openQuote('+jsq(e.enqNo)+')">📄 Quote</button>')+'</td>'+
     '<td><button class="btn o s" onclick="openFollowUp('+jsq(e.enqNo)+')">📅 Follow Up'+(e.followups.n?' ('+e.followups.n+')':'')+'</button></td>'+
     '<td><button class="btn w s" onclick="custWa('+jsq(e.enqNo)+')">💬 WA</button></td><td>'+status+'</td>'+
     '<td>'+(e.status==='Lost Customer'?'':'<button class="btn v s" onclick="orderPick('+jsq(e.enqNo)+')">📦 Order</button>')+'</td></tr>';
+}
+/** "📞 6 calls · 3 missed" under the phone, plus the call-back task if a missed call is waiting. */
+function callBadge(e){
+  var c=e.calls; if(!c) return '';
+  var h='<div class="small" title="Incoming '+c.incoming+' · Outgoing '+c.outgoing+' · Missed '+c.missed+' · No answer '+c.noAnswer+' · last '+esc(c.last)+'">📞 <b>'+c.n+'</b> call'+(c.n>1?'s':'')+
+        (c.missed?' · <span class="red">'+c.missed+' missed</span>':'')+'</div>';
+  if(e.callTask){ var d=dueInfo(e.callTask); h+='<div class="bd '+(d.cls==='late'?'bad':'wn')+'" style="cursor:pointer" onclick="openEnq('+jsq(e.enqNo)+')">☎ Call back · '+esc(e.callTask.who)+(d.cls==='late'?' · LATE':'')+'</div>'; }
+  return h;
 }
 function enqById(no){ var l=DATA.enq||[]; for(var i=0;i<l.length;i++) if(l[i].enqNo===no) return l[i]; return null; }
 function enqStatus(no,sel){
