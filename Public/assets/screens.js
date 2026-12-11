@@ -301,7 +301,7 @@ function pgEnq(){
     '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date">'+
     '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
     '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date</th><th>Customer</th><th>Phone</th><th class="hide-m">Place</th><th class="hide-m">Platform</th><th class="hide-m">Staff</th>'+
-    '<th>Items &amp; Stock</th><th>FMS — current step</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="14" class="muted">Loading…</td></tr></tbody></table></div>'+
+    '<th style="min-width:360px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="13" class="muted">Loading…</td></tr></tbody></table></div>'+
     '<div id="enqMore"></div></div>';
   var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
   if(kept('enq')) drawEnq();
@@ -321,7 +321,7 @@ function drawEnq(){
     return true;
   });
   var part=rows.slice(0,SHOW);
-  $('enqBody').innerHTML=part.length?part.map(enqRow).join(''):'<tr><td colspan="14" class="muted">No enquiries</td></tr>';
+  $('enqBody').innerHTML=part.length?part.map(enqRow).join(''):'<tr><td colspan="13" class="muted">No enquiries</td></tr>';
   $('enqMore').innerHTML=rows.length>SHOW?'<div class="c" style="margin-top:10px"><button class="btn l" onclick="SHOW+=300;drawEnq()">Show more ('+(rows.length-SHOW)+' more)</button></div>':'<div class="small muted" style="margin-top:6px">'+rows.length+' enquiries</div>';
 }
 function enqRow(e){
@@ -333,7 +333,6 @@ function enqRow(e){
     '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+(e.fromNodzo?'<div class="small muted">📞 from Nodzo</div>':'')+'</td>'+
     '<td>'+esc(e.phone)+callBadge(e)+'</td>'+
     '<td class="hide-m">'+esc(e.place)+'</td><td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m">'+esc(e.staff)+'</td><td>'+items+'</td>'+
-    '<td>'+(closed?'<span class="task none">'+(e.status==='Lost Customer'?'Closed — Lost':'Closed — Ordered')+'</span>':taskChip(e.task))+'</td>'+
     '<td>'+(e.quoteNo?'<button class="btn g s" onclick="openQuote('+jsq(e.enqNo)+')">✅ Quoted</button>':'<button class="btn q s" onclick="openQuote('+jsq(e.enqNo)+')">📄 Quote</button>')+'</td>'+
     '<td><button class="btn o s" onclick="openFollowUp('+jsq(e.enqNo)+')">📅 Follow Up'+(e.followups.n?' ('+e.followups.n+')':'')+'</button></td>'+
     '<td><button class="btn w s" onclick="custWa('+jsq(e.enqNo)+')">💬 WA</button></td><td>'+status+'</td>'+
