@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Megatronics</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<!-- Top bar -->
+<div id="nav">
+  <button class="hb" id="hb" aria-label="Menu">☰</button>
+  <span class="brand" id="brand">MEGATRONICS</span>
+  <span class="sp"></span>
+  <button class="btn white" id="newEnqBtn">+ New Enquiry</button>
+  <span class="here" id="here">Dashboard</span>
+  <span class="me" title="Who is using this phone / computer"><b>👤</b><select id="meSel"><option value="">— I am —</option></select></span>
+</div>
+<!-- Side menu -->
+<div id="shade"></div>
+<div id="drawer">
+  <button data-p="dash">📊 Dashboard</button>
+  <button data-p="tasks">✅ My Tasks <span class="cnt" id="taskCnt" style="display:none"></span></button>
+  <button data-p="enq">📋 Enquiry List</button>
+  <button data-p="Regular">📦 Regular Orders</button>
+  <button data-p="Package">🎁 Package Orders</button>
+  <button data-p="acc">💰 Accounts</button>
+  <button data-p="sales">📈 Sales Data</button>
+  <button data-p="report">📄 Daily Report</button>
+  <hr>
+  <button data-p="export" style="color:var(--ok)">⬇ Export Excel</button>
+  <button data-p="setup">⚙️ Setup</button>
+  <button data-p="logout" style="color:var(--mu)">⎋ Sign out</button>
+</div>
+
+<main id="app"><div class="card muted">Loading…</div></main>
+
+<div class="mbg" id="mbg"><div class="modal" id="modal"></div></div>
+<div class="mbg" id="mbg2" style="z-index:950"><div class="modal sm" id="modal2"></div></div>
+<div id="toast"></div>
+<div id="printArea"></div>
+<datalist id="prodList"></datalist>
+
+<script src="/assets/screens.js"></script>
+<script src="/assets/forms.js"></script>
+<script src="/assets/setup.js"></script>
+</body>
+</html>
