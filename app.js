@@ -124,7 +124,7 @@ function getBoot(ctx) {
   return read(async (db) => {
     const [b, tplRows] = await Promise.all([base(db),
       db.query("select id, name, items, source from mgx.quote_templates where active order by case when source='sheet' then 0 else 1 end, id")]);
-    const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash') pub[k] = b.st[k]; });
+    const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash' && k !== 'nz_hook_token') pub[k] = b.st[k]; });
     const triggers = {};
     Object.keys(E.FLOWS).forEach((f) => { triggers[f] = Object.keys(E.trigSet(f)).map((k) => ({ key: k, label: E.trigSet(f)[k].label })); });
     const templates = tplRows.rows.map((r) => ({ id: Number(r.id), name: r.name, items: r.items, source: r.source }));
@@ -1112,6 +1112,24 @@ function refreshCalls(ctx, user) {
   return Promise.race([job, later]);
 }
 
+/** Nodzo instant link: make (or make a new) secret link that Nodzo / Zapier / a sheet script can send calls to. Admin PIN. */
+function makeNodzoHook(ctx, pin, user) {
+  return saveSetup(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    const token = require('crypto').randomBytes(24).toString('hex');
+    await L.setSetting(db, 'nz_hook_token', token, user);
+    await L.log(db, ctx, 'NODZO_HOOK', 'new instant link made (old link stops working)', user);
+    return { success: true, url: (ctx.appUrl || '') + '/hook/nodzo/' + token, message: 'Instant link made. Copy it into Nodzo (webhook) / Zapier / the sheet script.' };
+  });
+}
+function getNodzoHook(ctx, pin) {
+  return withRead(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    const t = (await L.settings(db)).nz_hook_token;
+    return { success: true, url: t ? (ctx.appUrl || '') + '/hook/nodzo/' + t : '' };
+  });
+}
+
 /** Import old data: save the old sheet link (+ optional link of each tab). Admin PIN. */
 function saveImportLinks(ctx, pin, s, user) {
   return saveSetup(async (db) => {
@@ -1239,6 +1257,7 @@ const API = {
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
   saveNodzo, refreshCalls: (ctx, user) => refreshCalls(ctx, user),
   saveImportLinks, importPreview, importRun,
+  makeNodzoHook, getNodzoHook,
   refreshData: () => { bump(); return Promise.resolve({ success: true }); }
 };
 
