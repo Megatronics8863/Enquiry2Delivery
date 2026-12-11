@@ -23,7 +23,8 @@ const FLOWS = {
   ENQ: { key: 'ENQ', name: 'Enquiry FMS', starts: 'when a new enquiry is saved' },
   REG: { key: 'REG', name: 'Regular Order FMS', starts: 'when a Regular order is created' },
   PKG: { key: 'PKG', name: 'Package Order FMS', starts: 'when a Package order is created' },
-  CRM: { key: 'CRM', name: 'After Delivery (CRM) FMS', starts: 'when an order is marked Delivered' }
+  CRM: { key: 'CRM', name: 'After Delivery (CRM) FMS', starts: 'when an order is marked Delivered' },
+  CALL: { key: 'CALL', name: 'Missed Call FMS', starts: 'when a customer\'s call is missed (from the Nodzo call log)' }
 };
 const MAX_STEPS = 20;
 
@@ -38,6 +39,8 @@ const TRIGGERS = {
     QUOTE:      { label: 'Quote saved', type: 'event', kinds: ['QUOTE'] },
     FOLLOWUP:   { label: 'Follow Up saved', type: 'event', kinds: ['FOLLOWUP'] },
     CUST_WA:    { label: 'WhatsApp sent to customer', type: 'event', kinds: ['CUST_WA', 'QUOTE_WA'] },
+    CALL_TALK:  { label: 'Talked to customer on phone (Nodzo, connected call)', type: 'event', kinds: ['CALL_TALK'] },
+    FU_OR_CALL: { label: 'Follow Up saved OR talked on phone (Nodzo)', type: 'event', kinds: ['FOLLOWUP', 'CALL_TALK'] },
     PM_WA:      { label: 'Enquiry sent to PM on WhatsApp', type: 'event', kinds: ['PM_WA'] },
     STATUS_QS:  { label: 'Status = Quotation Sent (or later)', type: 'state' },
     CLOSE:      { label: 'Order created or marked Lost', type: 'state', close: true },
@@ -53,6 +56,10 @@ const TRIGGERS = {
     BALANCE_ZERO:  { label: 'Balance = ₹0 (fully paid)', type: 'state' },
     PM_WA:         { label: 'Order sent to PM on WhatsApp', type: 'event', kinds: ['PM_WA'] },
     MANUAL:        { label: 'Manual tick (✔ Done button)', type: 'event', kinds: ['MANUAL'] }
+  },
+  CALL: {
+    CALLBACK:   { label: 'Customer called back / answered (Nodzo, connected call)', type: 'event', kinds: ['CALLBACK'] },
+    MANUAL:     { label: 'Manual tick (✔ Done button)', type: 'event', kinds: ['MANUAL'] }
   },
   CRM: {
     CRM_FOLLOWUP: { label: 'CRM Follow Up saved', type: 'event', kinds: ['CRM_FOLLOWUP'] },
@@ -90,6 +97,9 @@ const DEFAULT_STEPS = {
     ['Installation & demo', 'Santosh', 1, 'Days', 'Install at site, give demo, then press ✔ Done.', 'MANUAL'],
     ['Balance collected', 'Sanjana', 1, 'Days', 'Collect the balance and save the payment in Accounts.', 'BALANCE_ZERO']
   ],
+  CALL: [
+    ['Call back the customer (missed call)', 'Subiya', 1, 'Hours', 'Call the customer back from the office phone (Nodzo records it). The step closes by itself when the call connects.', 'CALLBACK']
+  ],
   CRM: [
     ['After-delivery follow-up call', 'Sheetal', 3, 'Days', 'Call the customer, ask about the product, save Follow Up with rating.', 'CRM_FOLLOWUP']
   ]
@@ -97,7 +107,7 @@ const DEFAULT_STEPS = {
 
 // ── Steps from the database ─────────────────────────────────────────────
 async function loadSteps(db) {
-  const out = { ENQ: [], REG: [], PKG: [], CRM: [] };
+  const out = { ENQ: [], REG: [], PKG: [], CRM: [], CALL: [] };
   (await db.query('select flow, step_no, what, who, when_val, unit, how, trigger from mgx.fms_steps where active order by flow, step_no')).rows
     .forEach((r) => { if (out[r.flow]) out[r.flow].push({ no: r.step_no, what: r.what, who: r.who, when: Number(r.when_val) || 0, unit: r.unit === 'Days' ? 'Days' : 'Hours', how: r.how, trigger: r.trigger }); });
   Object.keys(out).forEach((f) => out[f].forEach((s, i) => { s.no = i + 1; }));
@@ -182,8 +192,8 @@ async function openTask(db, b, flow, refNo, info, no, fromMs) {
     [flow, refNo, info.enq_no || '', info.customer || '', no, steps.length, st.what, st.who, st.how, st.trigger, planned]);
   return r.rows[0];
 }
-async function finishTask(db, b, t, status, user, remarks) {
-  const now = L.nowMs();
+async function finishTask(db, b, t, status, user, remarks, atMs) {
+  const now = atMs || L.nowMs();                       // atMs = real time of the action (e.g. the call time from Nodzo)
   const delay = t.planned ? L.workHoursBetween(b.cal, L.toMs(t.planned), now) : null;
   await db.query('update mgx.tasks set actual=$2, status=$3, delay_hrs=$4, done_by=$5, remarks=case when $6 = \'\' then remarks else $6 end, updated_at=now() where id=$1',
     [t.id, new Date(now), status, status === 'Skipped' || status === 'Closed' ? null : delay, L.txt(user, 60) || 'Auto', L.txt(remarks, 500)]);
@@ -281,5 +291,5 @@ function taskOut(b, r) {
   };
 }
 
-module.exports = { FLOWS, TRIGGERS, trigSet, DEFAULT_STEPS, MAX_STEPS, loadSteps, event, advance, startFlow, closeOpen,
+module.exports = { FLOWS, TRIGGERS, trigSet, DEFAULT_STEPS, MAX_STEPS, loadSteps, event, advance, startFlow, closeOpen, openTask,
                    applySetupToOpenTasks, taskOut, waFor, finishTask, checkTrigger };
