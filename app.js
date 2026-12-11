@@ -301,11 +301,12 @@ function fuOut(r) {
 function customerHistory(ctx, phone) {
   return read(async (db) => {
     const p = L.phone10(phone); if (!p) return { success: true, rows: [] };
-    const rows = (await db.query(`select e.enq_no, e.enq_date, e.customer, e.status,
+    const rows = (await db.query(`select e.enq_no, e.enq_date, e.customer, e.status, e.staff, e.notes,
              coalesce((select string_agg(i.product || ' x' || i.qty, ', ' order by i.sl) from mgx.enquiry_items i where i.enq_no=e.enq_no and i.active),'') items,
              coalesce((select sum(i.qty*i.amount) from mgx.enquiry_items i where i.enq_no=e.enq_no and i.active),0) total
            from mgx.enquiries e where e.phone=$1 order by e.created_at desc limit 20`, [p])).rows;
-    return { success: true, rows: rows.map((r) => ({ enqNo: r.enq_no, date: L.ymdToDmy(r.enq_date), customer: r.customer, status: r.status, items: r.items, total: Number(r.total) })) };
+    return { success: true, rows: rows.map((r) => ({ enqNo: r.enq_no, date: L.ymdToDmy(r.enq_date), customer: r.customer, status: r.status, staff: r.staff,
+                                                    notes: String(r.notes || '').slice(0, 300), items: r.items, total: Number(r.total) })) };
   });
 }
 
