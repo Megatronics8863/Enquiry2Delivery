@@ -326,7 +326,7 @@ function drawEnq(){
 }
 function enqRow(e){
   var closed=['Ordered','Delivered','Lost Customer'].indexOf(e.status)>=0;
-  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span>'+(i.amount?' <span class="green">'+rs(i.amount)+'</span>':'')+' '+stockBadge(i.product,i.stock)+'</div>'; }).join('');
+  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+'</div>'; }).join('');
   var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
     '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
   return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+'</td>'+
