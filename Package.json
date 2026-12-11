@@ -1,0 +1,18 @@
+{
+  "name": "megatronics-fms",
+  "version": "2.0.0",
+  "description": "Megatronics FMS (Enquiry, Regular and Package order flows) — Node.js + Supabase, hosted on Render",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/api.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}
