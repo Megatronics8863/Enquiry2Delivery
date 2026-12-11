@@ -21,7 +21,7 @@
  *    • every function returns {success:true|false, message|error}
  * ═══════════════════════════════════════════════════════════════════════
  */
-const { withTx } = require('./db');
+const { withTx, withRead } = require('./db');
 const L = require('./lib');
 const E = require('./engine');
 const IMS = require('./ims');
@@ -37,9 +37,13 @@ const NUMBERS = {
   QT:  { prefix: 'QT', pad: 3, table: 'quotations', col: 'quote_no' }
 };
 
-// ── short cache for heavy list pages (cleared on every save) ─────────────
-let CACHE = {};
+// ── SPEED: caches in server memory ───────────────────────────────────────
+// CACHE  = finished list pages (cleared on every save, so nobody sees old data)
+// BASE   = settings / staff / holidays / FMS steps (change only in Setup)
+// STOCK  = product stock map (changes only on IMS refresh / product save)
+let CACHE = {}, BASE = null, STOCK = null;
 const bump = () => { CACHE = {}; };
+const clearSetup = () => { BASE = null; STOCK = null; CACHE = {}; };
 async function cached(name, fn) {
   const c = CACHE[name];
   if (c && c.until > L.nowMs()) return c.res;
@@ -53,12 +57,21 @@ async function save(fn) {
   if (r && r.success) bump();
   return r;
 }
-const read = (fn) => withTx(fn, false);
+/** Setup saves also clear the settings / staff / steps cache. */
+async function saveSetup(fn) {
+  const r = await withTx(fn, true);
+  if (r && r.success) clearSetup();
+  return r;
+}
+const read = (fn) => withRead(fn);
 
-/** Everything most actions need, loaded once per request. */
-async function base(db) {
-  const st = await L.settings(db), hol = await L.holidays(db), staff = await L.staffList(db), steps = await E.loadSteps(db);
-  return { st, hol, staff, steps, cal: L.makeCalendar(st, hol) };
+/** Settings, holidays, staff, FMS steps + calendar. Kept in memory (5 min, cleared by any Setup save). */
+async function base(db, fresh) {
+  if (!fresh && BASE && BASE.until > L.nowMs()) return BASE.val;
+  const [st, hol, staff, steps] = await Promise.all([L.settings(db), L.holidays(db), L.staffList(db), E.loadSteps(db)]);
+  const val = { st, hol, staff, steps, cal: L.makeCalendar(st, hol) };
+  if (!fresh) BASE = { val, until: L.nowMs() + 5 * 60000 };
+  return val;
 }
 async function nextNo(db, st, kind) {
   const n = NUMBERS[kind];
@@ -69,8 +82,10 @@ async function nextNo(db, st, kind) {
 }
 /** product name (lower case) → stock */
 async function stockMap(db) {
+  if (STOCK && STOCK.until > L.nowMs()) return STOCK.val;
   const m = {};
   (await db.query('select name_key, stock from mgx.products where active')).rows.forEach((r) => { m[r.name_key] = Number(r.stock) || 0; });
+  STOCK = { val: m, until: L.nowMs() + 5 * 60000 };
   return m;
 }
 const stockOf = (m, name) => { const k = String(name || '').trim().toLowerCase(); return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; };
@@ -101,12 +116,12 @@ function cleanItems(items, opts) {
 // ═══════════════════════════════════════════════════════════════════════
 function getBoot(ctx) {
   return read(async (db) => {
-    const b = await base(db);
+    const [b, tplRows] = await Promise.all([base(db),
+      db.query("select id, name, items, source from mgx.quote_templates where active order by case when source='sheet' then 0 else 1 end, id")]);
     const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash') pub[k] = b.st[k]; });
     const triggers = {};
     Object.keys(E.FLOWS).forEach((f) => { triggers[f] = Object.keys(E.trigSet(f)).map((k) => ({ key: k, label: E.trigSet(f)[k].label })); });
-    const templates = (await db.query("select id, name, items, source from mgx.quote_templates where active order by case when source='sheet' then 0 else 1 end, id")).rows
-      .map((r) => ({ id: Number(r.id), name: r.name, items: r.items, source: r.source }));
+    const templates = tplRows.rows.map((r) => ({ id: Number(r.id), name: r.name, items: r.items, source: r.source }));
     const holList = Object.keys(b.hol).sort().map((d) => ({ date: L.ymdToDmy(d), desc: b.hol[d] }));
     return { success: true, settings: pub, pinSet: !!b.st.admin_pin_hash, staff: b.staff, holidays: holList,
              lists: { platforms: L.listOf(b.st.platforms), priorities: L.listOf(b.st.priorities), paymentModes: L.listOf(b.st.payment_modes) },
@@ -125,7 +140,7 @@ function getProducts() {
   }));
 }
 function refreshStock(ctx, user) {
-  return IMS.syncIms(ctx, txt(user, 60)).then((r) => { if (r.success) bump(); return r; });
+  return IMS.syncIms(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; });
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -203,15 +218,22 @@ function updateEnquiry(ctx, enqNo, p, user) {
 /** Enquiry List rows (newest first) with items + stock, quoted?, follow-ups and current FMS task. */
 function getEnquiries() {
   return cached('enquiries', () => read(async (db) => {
-    const b = await base(db), sm = await stockMap(db);
-    const enqs = (await db.query('select * from mgx.enquiries order by created_at desc, enq_no desc')).rows;
-    const items = {}; (await db.query('select enq_no, product, qty, amount, notes from mgx.enquiry_items where active order by enq_no, sl')).rows
-      .forEach((r) => { (items[r.enq_no] = items[r.enq_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }); });
-    const quoted = {}; (await db.query('select enq_no, max(quote_no) q, count(*) n from mgx.quotations group by enq_no')).rows.forEach((r) => { quoted[r.enq_no] = r.q; });
-    const fu = {}; (await db.query("select ref_no, count(*) n, max(ts) last from mgx.followups where kind='ENQ' group by ref_no")).rows.forEach((r) => { fu[r.ref_no] = { n: Number(r.n), last: L.fmtTs(L.toMs(r.last)) }; });
-    const wa = {}; (await db.query("select ref_no, count(*) n from mgx.wa_log where kind in ('CUST_WA','QUOTE_WA') group by ref_no")).rows.forEach((r) => { wa[r.ref_no] = Number(r.n); });
-    const orders = {}; (await db.query('select enq_no, order_no from mgx.orders order by order_no')).rows.forEach((r) => { (orders[r.enq_no] = orders[r.enq_no] || []).push(r.order_no); });
-    const task = {}; (await db.query("select * from mgx.tasks where flow='ENQ' and status='Pending'")).rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
+    // all 9 loads at the same time (one wait instead of nine)
+    const [b, sm, qE, qI, qQ, qF, qW, qO, qT] = await Promise.all([base(db), stockMap(db),
+      db.query('select * from mgx.enquiries order by created_at desc, enq_no desc'),
+      db.query('select enq_no, product, qty, amount, notes from mgx.enquiry_items where active order by enq_no, sl'),
+      db.query('select enq_no, max(quote_no) q from mgx.quotations group by enq_no'),
+      db.query("select ref_no, count(*) n, max(ts) last from mgx.followups where kind='ENQ' group by ref_no"),
+      db.query("select ref_no, count(*) n from mgx.wa_log where kind in ('CUST_WA','QUOTE_WA') group by ref_no"),
+      db.query('select enq_no, order_no from mgx.orders order by order_no'),
+      db.query("select * from mgx.tasks where flow='ENQ' and status='Pending'")]);
+    const enqs = qE.rows;
+    const items = {}; qI.rows.forEach((r) => { (items[r.enq_no] = items[r.enq_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }); });
+    const quoted = {}; qQ.rows.forEach((r) => { quoted[r.enq_no] = r.q; });
+    const fu = {}; qF.rows.forEach((r) => { fu[r.ref_no] = { n: Number(r.n), last: L.fmtTs(L.toMs(r.last)) }; });
+    const wa = {}; qW.rows.forEach((r) => { wa[r.ref_no] = Number(r.n); });
+    const orders = {}; qO.rows.forEach((r) => { (orders[r.enq_no] = orders[r.enq_no] || []).push(r.order_no); });
+    const task = {}; qT.rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
     const rows = enqs.map((r) => ({
       enqNo: r.enq_no, date: L.ymdToDmy(r.enq_date), customer: r.customer, phone: r.phone, place: r.place, platform: r.platform,
       staff: r.staff, priority: r.priority, notes: r.notes, addedBy: r.added_by, status: r.status, lostReason: r.lost_reason,
@@ -225,21 +247,25 @@ function getEnquiries() {
 /** One enquiry with everything: items, quotations, follow-ups, orders, FMS timeline, change history. */
 function getEnquiry(ctx, enqNo) {
   return read(async (db) => {
-    const b = await base(db), sm = await stockMap(db);
     enqNo = txt(enqNo, 30);
-    const e = (await db.query('select * from mgx.enquiries where enq_no=$1', [enqNo])).rows[0];
+    // refs = the enquiry + its orders (sub-query), so everything loads at the same time
+    const refs = "(select $1::text union all select order_no from mgx.orders where enq_no=$1)";
+    const [b, sm, qE, qI, qQ, qF, qO, qT, qH] = await Promise.all([base(db), stockMap(db),
+      db.query('select * from mgx.enquiries where enq_no=$1', [enqNo]),
+      db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo]),
+      db.query('select quote_no, items, total, created_at, created_by from mgx.quotations where enq_no=$1 order by id', [enqNo]),
+      db.query('select * from mgx.followups where ref_no=$1 order by id', [enqNo]),
+      db.query('select order_no, order_type, status from mgx.orders where enq_no=$1 order by order_no', [enqNo]),
+      db.query('select * from mgx.tasks where ref_no in ' + refs + ' order by id', [enqNo]),
+      db.query('select * from mgx.history where ref_no in ' + refs + ' order by id desc limit 100', [enqNo])]);
+    const e = qE.rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
-    const items = (await db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])).rows
-      .map((r) => ({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }));
-    const quotes = (await db.query('select quote_no, items, total, created_at, created_by from mgx.quotations where enq_no=$1 order by id', [enqNo])).rows
-      .map((r) => ({ quoteNo: r.quote_no, items: r.items, total: Number(r.total), at: L.fmtTs(L.toMs(r.created_at)), by: r.created_by }));
-    const followups = (await db.query("select * from mgx.followups where ref_no=$1 order by id", [enqNo])).rows.map(fuOut);
-    const orders = (await db.query('select order_no, order_type, status from mgx.orders where enq_no=$1 order by order_no', [enqNo])).rows
-      .map((r) => ({ orderNo: r.order_no, type: r.order_type, status: r.status }));
-    const refs = [enqNo].concat(orders.map((o) => o.orderNo));
-    const tasks = (await db.query('select * from mgx.tasks where ref_no = any($1::text[]) order by id', [refs])).rows.map((r) => E.taskOut(b, r));
-    const history = (await db.query('select * from mgx.history where ref_no = any($1::text[]) order by id desc limit 100', [refs])).rows
-      .map((r) => ({ at: L.fmtTs(L.toMs(r.ts)), ref: r.ref_no, field: r.field, old: r.old_value, now: r.new_value, by: r.changed_by }));
+    const items = qI.rows.map((r) => ({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }));
+    const quotes = qQ.rows.map((r) => ({ quoteNo: r.quote_no, items: r.items, total: Number(r.total), at: L.fmtTs(L.toMs(r.created_at)), by: r.created_by }));
+    const followups = qF.rows.map(fuOut);
+    const orders = qO.rows.map((r) => ({ orderNo: r.order_no, type: r.order_type, status: r.status }));
+    const tasks = qT.rows.map((r) => E.taskOut(b, r));
+    const history = qH.rows.map((r) => ({ at: L.fmtTs(L.toMs(r.ts)), ref: r.ref_no, field: r.field, old: r.old_value, now: r.new_value, by: r.changed_by }));
     return { success: true, enq: {
       enqNo: e.enq_no, date: L.ymdToDmy(e.enq_date), customer: e.customer, phone: e.phone, place: e.place, platform: e.platform,
       staff: e.staff, priority: e.priority, notes: e.notes, addedBy: e.added_by, status: e.status, lostReason: e.lost_reason,
@@ -334,12 +360,15 @@ function getFollowUps(ctx, refNo) {
 // ═══════════════════════════════════════════════════════════════════════
 function getQuoteData(ctx, enqNo) {
   return read(async (db) => {
-    const sm = await stockMap(db);
     enqNo = txt(enqNo, 30).toUpperCase();
-    const e = (await db.query('select * from mgx.enquiries where enq_no=$1', [enqNo])).rows[0];
+    const [sm, qE, qL, qI] = await Promise.all([stockMap(db),
+      db.query('select * from mgx.enquiries where enq_no=$1', [enqNo]),
+      db.query('select quote_no, items, total, created_at, sales_head from mgx.quotations where enq_no=$1 order by id desc limit 1', [enqNo]),
+      db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])]);
+    const e = qE.rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
-    const last = (await db.query('select quote_no, items, total, created_at, sales_head from mgx.quotations where enq_no=$1 order by id desc limit 1', [enqNo])).rows[0];
-    const items = (await db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])).rows
+    const last = qL.rows[0];
+    const items = qI.rows
       .map((r) => ({ product: r.product, qty: Number(r.qty), rate: Number(r.amount), gst: 18, notes: r.notes, stock: stockOf(sm, r.product) }));
     return { success: true, enq: { enqNo: e.enq_no, customer: e.customer, phone: e.phone, place: e.place, status: e.status, staff: e.staff },
              items: last ? last.items : items,
@@ -421,13 +450,14 @@ function itemOut(r, sm) {
 function getOrders(ctx, type, withDelivered) {
   return cached('orders_' + type + (withDelivered ? '_all' : ''), () => read(async (db) => {
     if (type !== 'Regular' && type !== 'Package') return fail('Unknown order type.');
-    const b = await base(db), sm = await stockMap(db);
-    const orders = (await db.query(`select * from mgx.orders where order_type=$1 ${withDelivered ? '' : "and status <> 'Delivered'"} order by created_at desc, order_no desc`, [type])).rows;
-    const nos = orders.map((o) => o.order_no);
-    const items = {}; (await db.query('select * from mgx.order_items where order_no = any($1::text[]) and active order by order_no, sl', [nos])).rows
-      .forEach((r) => { (items[r.order_no] = items[r.order_no] || []).push(itemOut(r, sm)); });
-    const task = {}; (await db.query("select * from mgx.tasks where ref_no = any($1::text[]) and status='Pending' and flow in ('REG','PKG')", [nos])).rows
-      .forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
+    const cond = withDelivered ? '' : " and o.status <> 'Delivered'";
+    const [b, sm, qO, qI, qT] = await Promise.all([base(db), stockMap(db),
+      db.query('select o.* from mgx.orders o where o.order_type=$1' + cond + ' order by o.created_at desc, o.order_no desc', [type]),
+      db.query('select i.* from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where o.order_type=$1' + cond + ' and i.active order by i.order_no, i.sl', [type]),
+      db.query("select t.* from mgx.tasks t join mgx.orders o on o.order_no=t.ref_no where o.order_type=$1" + cond + " and t.status='Pending' and t.flow in ('REG','PKG')", [type])]);
+    const orders = qO.rows;
+    const items = {}; qI.rows.forEach((r) => { (items[r.order_no] = items[r.order_no] || []).push(itemOut(r, sm)); });
+    const task = {}; qT.rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
     return { success: true, rows: orders.map((o) => orderOut(o, items[o.order_no] || [], task[o.order_no] || null)) };
   }));
 }
@@ -577,12 +607,17 @@ function editOrderItems(ctx, orderNo, p, user) {
 }
 function getOrder(ctx, orderNo) {
   return read(async (db) => {
-    const b = await base(db), sm = await stockMap(db);
-    const o = (await db.query('select * from mgx.orders where order_no=$1', [txt(orderNo, 30)])).rows[0];
+    const no = txt(orderNo, 30);
+    const [b, sm, qO, qI, qT, qP] = await Promise.all([base(db), stockMap(db),
+      db.query('select * from mgx.orders where order_no=$1', [no]),
+      db.query('select * from mgx.order_items where order_no=$1 and active order by sl', [no]),
+      db.query('select * from mgx.tasks where ref_no=$1 order by id', [no]),
+      db.query('select * from mgx.payments where order_no=$1 order by id', [no])]);
+    const o = qO.rows[0];
     if (!o) return fail('Order not found.');
-    const items = (await db.query('select * from mgx.order_items where order_no=$1 and active order by sl', [o.order_no])).rows.map((r) => itemOut(r, sm));
-    const tasks = (await db.query('select * from mgx.tasks where ref_no=$1 order by id', [o.order_no])).rows.map((r) => E.taskOut(b, r));
-    const pays = (await db.query('select * from mgx.payments where order_no=$1 order by id', [o.order_no])).rows.map(payOut);
+    const items = qI.rows.map((r) => itemOut(r, sm));
+    const tasks = qT.rows.map((r) => E.taskOut(b, r));
+    const pays = qP.rows.map(payOut);
     return { success: true, order: orderOut(o, items, null), tasks, payments: pays };
   });
 }
@@ -595,11 +630,15 @@ function payOut(r) {
 }
 function getAccounts() {
   return cached('accounts', () => read(async (db) => {
-    const b = await base(db);
-    const orders = (await db.query('select * from mgx.orders order by created_at desc, order_no desc')).rows;
-    const tot = {}; (await db.query('select order_no, sum(qty*amount) t from mgx.order_items where active group by order_no')).rows.forEach((r) => { tot[r.order_no] = Number(r.t) || 0; });
-    const pays = {}; (await db.query('select * from mgx.payments order by id')).rows.forEach((r) => { (pays[r.order_no] = pays[r.order_no] || []).push(payOut(r)); });
-    const task = {}; (await db.query("select * from mgx.tasks where status='Pending' and flow in ('REG','PKG')")).rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
+    const [b, qO, qT2, qP, qT] = await Promise.all([base(db),
+      db.query('select * from mgx.orders order by created_at desc, order_no desc'),
+      db.query('select order_no, sum(qty*amount) t from mgx.order_items where active group by order_no'),
+      db.query('select * from mgx.payments order by id'),
+      db.query("select * from mgx.tasks where status='Pending' and flow in ('REG','PKG')")]);
+    const orders = qO.rows;
+    const tot = {}; qT2.rows.forEach((r) => { tot[r.order_no] = Number(r.t) || 0; });
+    const pays = {}; qP.rows.forEach((r) => { (pays[r.order_no] = pays[r.order_no] || []).push(payOut(r)); });
+    const task = {}; qT.rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
     const rows = orders.map((o) => {
       const p = pays[o.order_no] || [], paid = L.money(p.reduce((t, x) => t + x.amount, 0)), total = L.money(tot[o.order_no] || 0);
       return { orderNo: o.order_no, enqNo: o.enq_no, type: o.order_type, customer: o.customer, phone: o.phone, place: o.place, status: o.status,
@@ -634,14 +673,17 @@ function addPayment(ctx, orderNo, p, user) {
 // ═══════════════════════════════════════════════════════════════════════
 function getSales() {
   return cached('sales', () => read(async (db) => {
-    const b = await base(db);
-    const orders = (await db.query("select * from mgx.orders where status='Delivered' order by delivered_at desc nulls last, order_no desc")).rows;
-    const items = {}; (await db.query("select i.order_no, i.product, i.qty, i.amount from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where o.status='Delivered' and i.active order by i.sl")).rows
-      .forEach((r) => { (items[r.order_no] = items[r.order_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount) }); });
-    const paid = {}; (await db.query('select order_no, sum(amount) s from mgx.payments group by order_no')).rows.forEach((r) => { paid[r.order_no] = Number(r.s) || 0; });
-    const crm = {}; (await db.query("select ref_no, count(*) n, max(ts) last, (array_agg(rating order by id desc) filter (where rating is not null))[1] rating from mgx.followups where kind='CRM' group by ref_no")).rows
-      .forEach((r) => { crm[r.ref_no] = { n: Number(r.n), last: L.fmtTs(L.toMs(r.last)), rating: r.rating }; });
-    const task = {}; (await db.query("select * from mgx.tasks where status='Pending' and flow='CRM'")).rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
+    const [b, qO, qI, qP, qC, qT] = await Promise.all([base(db),
+      db.query("select * from mgx.orders where status='Delivered' order by delivered_at desc nulls last, order_no desc"),
+      db.query("select i.order_no, i.product, i.qty, i.amount from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where o.status='Delivered' and i.active order by i.sl"),
+      db.query('select order_no, sum(amount) s from mgx.payments group by order_no'),
+      db.query("select ref_no, count(*) n, max(ts) last, (array_agg(rating order by id desc) filter (where rating is not null))[1] rating from mgx.followups where kind='CRM' group by ref_no"),
+      db.query("select * from mgx.tasks where status='Pending' and flow='CRM'")]);
+    const orders = qO.rows;
+    const items = {}; qI.rows.forEach((r) => { (items[r.order_no] = items[r.order_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount) }); });
+    const paid = {}; qP.rows.forEach((r) => { paid[r.order_no] = Number(r.s) || 0; });
+    const crm = {}; qC.rows.forEach((r) => { crm[r.ref_no] = { n: Number(r.n), last: L.fmtTs(L.toMs(r.last)), rating: r.rating }; });
+    const task = {}; qT.rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
     const rows = orders.map((o) => {
       const it = items[o.order_no] || [], total = L.money(it.reduce((t, i) => t + i.qty * i.amount, 0)), p = L.money(paid[o.order_no] || 0);
       return { orderNo: o.order_no, enqNo: o.enq_no, type: o.order_type, date: o.delivery_date ? L.ymdToDmy(o.delivery_date) : L.fmtDate(L.toMs(o.delivered_at)),
@@ -705,9 +747,11 @@ function logWa(ctx, refNo, kind, phone, user) {
 /** All pending tasks (everyone sees everything), recent done ones and each person's score. */
 function getTasks() {
   return cached('tasks', () => read(async (db) => {
-    const b = await base(db);
-    const pending = (await db.query("select * from mgx.tasks where status='Pending' order by planned nulls last, id")).rows.map((r) => E.taskOut(b, r));
-    const done = (await db.query("select * from mgx.tasks where status <> 'Pending' and actual > now() - interval '7 days' order by actual desc limit 500")).rows.map((r) => E.taskOut(b, r));
+    const [b, qP, qD] = await Promise.all([base(db),
+      db.query("select * from mgx.tasks where status='Pending' order by planned nulls last, id"),
+      db.query("select * from mgx.tasks where status <> 'Pending' and actual > now() - interval '7 days' order by actual desc limit 500")]);
+    const pending = qP.rows.map((r) => E.taskOut(b, r));
+    const done = qD.rows.map((r) => E.taskOut(b, r));
     return { success: true, pending, done, now: L.fmtTs(L.nowMs()) };
   }));
 }
@@ -849,7 +893,7 @@ function exportAll() {
 //  SETUP (all need the Admin PIN)
 // ═══════════════════════════════════════════════════════════════════════
 function setAdminPin(ctx, oldPin, newPin, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     if (!/^\d{4,8}$/.test(String(newPin || ''))) return fail('PIN must be 4 to 8 digits.');
     const st = await L.settings(db);
     if (st.admin_pin_hash) { const c = await L.checkPin(db, oldPin, ctx); if (!c.success) return c; }
@@ -861,7 +905,7 @@ function setAdminPin(ctx, oldPin, newPin, user) {
 function checkPinOnly(ctx, pin) { return read(async (db) => { const c = await L.checkPin(db, pin, ctx); return c.success ? { success: true, message: 'PIN OK — Setup unlocked.' } : c; }); }
 
 function saveStaff(ctx, pin, list, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     if (!Array.isArray(list) || !list.length) return fail('Add at least one person.');
     if (list.length > 100) return fail('Max 100 people.');
@@ -884,7 +928,7 @@ function saveStaff(ctx, pin, list, user) {
 }
 /** Company details, dropdown lists, WhatsApp numbers, starting numbers, working hours. */
 function saveSettings(ctx, pin, s, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     s = (s && typeof s === 'object') ? s : {};
     const set = {};
@@ -926,7 +970,7 @@ function saveSettings(ctx, pin, s, user) {
   });
 }
 function saveHolidays(ctx, pin, list, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     if (!Array.isArray(list) || list.length > 400) return fail('Invalid holiday list.');
     const rows = [], seen = {};
@@ -944,7 +988,7 @@ function saveHolidays(ctx, pin, list, user) {
 }
 /** FMS steps of one flow (WHO / WHAT / WHEN / HOW / Done when). Open tasks take the new rules. */
 function saveSteps(ctx, pin, flow, steps, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     if (!E.FLOWS[flow]) return fail('Unknown FMS.');
     if (!Array.isArray(steps)) return fail('Invalid steps.');
@@ -968,14 +1012,14 @@ function saveSteps(ctx, pin, flow, steps, user) {
                                              how=excluded.how, trigger=excluded.trigger, active=true, updated_at=now(), updated_by=excluded.updated_by`,
       [flow, s.n, s.what, s.who, s.when, s.unit, s.how, s.trigger, txt(user, 60)]);
     await db.query('update mgx.fms_steps set active=false, updated_at=now() where flow=$1 and step_no > $2 and active', [flow, clean.length]);
-    const b = await base(db);
+    const b = await base(db, true);           // fresh: the steps were just changed
     const n = await E.applySetupToOpenTasks(db, b, flow);
     await L.log(db, ctx, 'SETUP_STEPS', flow + ': ' + clean.length + ' steps; ' + n + ' open tasks updated', user);
     return { success: true, message: E.FLOWS[flow].name + ' saved (' + clean.length + ' steps). ' + n + ' open tasks updated.' };
   });
 }
 function saveTemplates(ctx, pin, list, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     if (!Array.isArray(list) || list.length > 200) return fail('Invalid template list.');
     const keep = [];
@@ -996,7 +1040,7 @@ function saveTemplates(ctx, pin, list, user) {
 }
 /** Quotation templates Google Sheet (link + column letters). */
 function saveTplSheet(ctx, pin, s, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     s = (s && typeof s === 'object') ? s : {};
     const url = txt(s.url, 500);
@@ -1011,11 +1055,11 @@ function saveTplSheet(ctx, pin, s, user) {
   });
 }
 function refreshTemplates(ctx, user) {
-  return IMS.syncTemplates(ctx, txt(user, 60)).then((r) => { if (r.success) bump(); return r; });
+  return IMS.syncTemplates(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; });
 }
 
 function saveIms(ctx, pin, s, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     s = (s && typeof s === 'object') ? s : {};
     const url = txt(s.url, 500);
@@ -1031,7 +1075,7 @@ function saveIms(ctx, pin, s, user) {
 }
 /** Add / update products by hand (name + stock). Never deletes. */
 function saveProducts(ctx, pin, list, user) {
-  return save(async (db) => {
+  return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     if (!Array.isArray(list) || !list.length || list.length > 5000) return fail('Add 1 to 5000 products.');
     let n = 0;
@@ -1091,4 +1135,4 @@ const API = {
   refreshData: () => { bump(); return Promise.resolve({ success: true }); }
 };
 
-module.exports = { API, seed, bump };
+module.exports = { API, seed, bump: clearSetup };
