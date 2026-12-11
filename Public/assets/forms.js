@@ -5,6 +5,8 @@
 // ═══════════════════════════════════════════════════════════════════
 //  NEW / EDIT ENQUIRY
 // ═══════════════════════════════════════════════════════════════════
+/** The office person (default for Staff Who Attended / Added By): "Office Subiya" (or the old name "Subiya"). */
+function officeName(){ var l=staffNames(); for(var i=0;i<l.length;i++) if(/subiya/i.test(l[i])) return l[i]; return ''; }
 function itemRowHtml(it){
   it=it||{product:'',qty:1,amount:'',notes:''};
   return '<tr><td class="sl"></td><td><input class="ip" list="prodList" maxlength="200" value="'+esc(it.product)+'" placeholder="Product name" style="width:100%;min-width:200px" oninput="itemStock(this)"></td>'+
@@ -51,9 +53,9 @@ function openEnquiryForm(enqNo,data){
     '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Total (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div><div id="itGrand" class="r" style="margin-top:6px"></div>'+
       '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button>'+
     '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
-      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':(mine||(staff.indexOf('Subiya')>=0?'Subiya':staff[0]||''))),'— Select —')+'</select></div>'+
+      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':(mine||officeName()||staff[0]||'')),'— Select —')+'</select></div>'+
       '<div class="f"><label>Lead Priority</label><select id="ePrio">'+opts(L.priorities,e.priority,'— Select —')+'</select></div>'+
-      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':(staff.indexOf('Subiya')>=0?'Subiya':mine)),'— Select —')+'</select></div>'+
+      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':(officeName()||mine)),'— Select —')+'</select></div>'+
       '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
     '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="eSave">'+(enqNo?'Save Changes':'Save Enquiry')+'</button></div>'+
     '','xl');
