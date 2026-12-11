@@ -25,6 +25,7 @@ const { withTx, withRead } = require('./db');
 const L = require('./lib');
 const E = require('./engine');
 const IMS = require('./ims');
+const CALLS = require('./calls');
 const { txt, num, fail } = L;
 
 const ENQ_STATUSES = ['Enquiry', 'Quotation Sent', 'Ordered', 'Delivered', 'Lost Customer'];
@@ -226,19 +227,25 @@ function getEnquiries() {
       db.query("select ref_no, count(*) n, max(ts) last from mgx.followups where kind='ENQ' group by ref_no"),
       db.query("select ref_no, count(*) n from mgx.wa_log where kind in ('CUST_WA','QUOTE_WA') group by ref_no"),
       db.query('select enq_no, order_no from mgx.orders order by order_no'),
-      db.query("select * from mgx.tasks where flow='ENQ' and status='Pending'")]);
+      db.query("select * from mgx.tasks where flow in ('ENQ','CALL') and status='Pending' order by flow desc")]);
+    const qC = await db.query(`select enq_no, count(*) n, count(*) filter (where direction='missed') missed, count(*) filter (where direction='inbound') incoming,
+                                      count(*) filter (where direction='outbound') outgoing, count(*) filter (where direction='no_answer') noans, max(call_at) last
+                               from mgx.calls group by enq_no`);
+    const calls = {}; qC.rows.forEach((r) => { calls[r.enq_no] = { n: Number(r.n), missed: Number(r.missed), incoming: Number(r.incoming), outgoing: Number(r.outgoing), noAnswer: Number(r.noans), last: L.fmtTs(L.toMs(r.last)) }; });
     const enqs = qE.rows;
     const items = {}; qI.rows.forEach((r) => { (items[r.enq_no] = items[r.enq_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }); });
     const quoted = {}; qQ.rows.forEach((r) => { quoted[r.enq_no] = r.q; });
     const fu = {}; qF.rows.forEach((r) => { fu[r.ref_no] = { n: Number(r.n), last: L.fmtTs(L.toMs(r.last)) }; });
     const wa = {}; qW.rows.forEach((r) => { wa[r.ref_no] = Number(r.n); });
     const orders = {}; qO.rows.forEach((r) => { (orders[r.enq_no] = orders[r.enq_no] || []).push(r.order_no); });
-    const task = {}; qT.rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
+    const task = {}, callTask = {};
+    qT.rows.forEach((r) => { if (r.flow === 'CALL') callTask[r.ref_no] = E.taskOut(b, r); else task[r.ref_no] = E.taskOut(b, r); });
     const rows = enqs.map((r) => ({
       enqNo: r.enq_no, date: L.ymdToDmy(r.enq_date), customer: r.customer, phone: r.phone, place: r.place, platform: r.platform,
       staff: r.staff, priority: r.priority, notes: r.notes, addedBy: r.added_by, status: r.status, lostReason: r.lost_reason,
       items: items[r.enq_no] || [], quoteNo: quoted[r.enq_no] || '', followups: fu[r.enq_no] || { n: 0, last: '' },
-      waCount: wa[r.enq_no] || 0, orders: orders[r.enq_no] || [], task: task[r.enq_no] || null
+      waCount: wa[r.enq_no] || 0, orders: orders[r.enq_no] || [], task: task[r.enq_no] || null,
+      calls: calls[r.enq_no] || null, callTask: callTask[r.enq_no] || null, fromNodzo: r.created_by === 'Nodzo'
     }));
     return { success: true, rows };
   }));
@@ -250,14 +257,15 @@ function getEnquiry(ctx, enqNo) {
     enqNo = txt(enqNo, 30);
     // refs = the enquiry + its orders (sub-query), so everything loads at the same time
     const refs = "(select $1::text union all select order_no from mgx.orders where enq_no=$1)";
-    const [b, sm, qE, qI, qQ, qF, qO, qT, qH] = await Promise.all([base(db), stockMap(db),
+    const [b, sm, qE, qI, qQ, qF, qO, qT, qH, qC] = await Promise.all([base(db), stockMap(db),
       db.query('select * from mgx.enquiries where enq_no=$1', [enqNo]),
       db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo]),
       db.query('select quote_no, items, total, created_at, created_by from mgx.quotations where enq_no=$1 order by id', [enqNo]),
       db.query('select * from mgx.followups where ref_no=$1 order by id', [enqNo]),
       db.query('select order_no, order_type, status from mgx.orders where enq_no=$1 order by order_no', [enqNo]),
       db.query('select * from mgx.tasks where ref_no in ' + refs + ' order by id', [enqNo]),
-      db.query('select * from mgx.history where ref_no in ' + refs + ' order by id desc limit 100', [enqNo])]);
+      db.query('select * from mgx.history where ref_no in ' + refs + ' order by id desc limit 100', [enqNo]),
+      db.query('select * from mgx.calls where enq_no=$1 order by call_at desc limit 300', [enqNo])]);
     const e = qE.rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
     const items = qI.rows.map((r) => ({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }));
@@ -266,12 +274,18 @@ function getEnquiry(ctx, enqNo) {
     const orders = qO.rows.map((r) => ({ orderNo: r.order_no, type: r.order_type, status: r.status }));
     const tasks = qT.rows.map((r) => E.taskOut(b, r));
     const history = qH.rows.map((r) => ({ at: L.fmtTs(L.toMs(r.ts)), ref: r.ref_no, field: r.field, old: r.old_value, now: r.new_value, by: r.changed_by }));
+    const calls = qC.rows.map(callOut);
     return { success: true, enq: {
       enqNo: e.enq_no, date: L.ymdToDmy(e.enq_date), customer: e.customer, phone: e.phone, place: e.place, platform: e.platform,
       staff: e.staff, priority: e.priority, notes: e.notes, addedBy: e.added_by, status: e.status, lostReason: e.lost_reason,
       createdAt: L.fmtTs(L.toMs(e.created_at)), createdBy: e.created_by, updatedAt: L.fmtTs(L.toMs(e.updated_at)), updatedBy: e.updated_by
-    }, items, quotes, followups, orders, tasks, history };
+    }, items, quotes, followups, orders, tasks, history, calls };
   });
+}
+function callOut(r) {
+  return { id: r.call_id, at: L.fmtTs(L.toMs(r.call_at)), direction: r.direction, dirLabel: CALLS.DIR_LABEL[r.direction] || r.direction,
+           duration: r.duration_sec, agent: r.agent, staff: r.staff, status: r.call_status, type: r.call_type, ai: r.ai_score, lead: r.lead_score,
+           sentiment: r.sentiment, summary: r.summary, name: r.customer_name };
 }
 function fuOut(r) {
   return { id: Number(r.id), kind: r.kind, ref: r.ref_no, type: r.fu_type, notes: r.notes, nextDate: r.next_date ? L.ymdToDmy(r.next_date) : '',
@@ -822,7 +836,12 @@ function getDashboard(ctx, from, to) {
     enq.forEach((e) => { const x = sr(e.staff || '—'); x.enquiries++; if (e.status === 'Lost Customer') x.lost++; });
     ord.forEach((o) => { const x = sr(o.staff || '—'); if (o.order_type === 'Regular') x.regular++; else x.package++; if (o.status === 'Delivered') x.delivered++; });
     const fms = await fmsScore(db, b, r.f, r.t);
-    return { success: true, cards: {
+    const cl = (await db.query(`select count(*) n, count(*) filter (where direction='missed') m, count(*) filter (where direction='inbound') i,
+                                count(*) filter (where direction='outbound') o, count(*) filter (where direction='no_answer') na
+                                from mgx.calls where (call_at at time zone 'Asia/Kolkata')::date between $1 and $2`, [r.f, r.t])).rows[0];
+    const cb = (await db.query("select count(*) n, count(*) filter (where planned < now()) late from mgx.tasks where flow='CALL' and status='Pending'")).rows[0];
+    return { success: true, calls: { total: Number(cl.n), missed: Number(cl.m), incoming: Number(cl.i), outgoing: Number(cl.o), noAnswer: Number(cl.na),
+                                     callbackPending: Number(cb.n), callbackLate: Number(cb.late) }, cards: {
       customers: new Set(enq.map((e) => e.phone)).size, enquiries: enq.length,
       orders: ord.length, regular: ord.filter((o) => o.order_type === 'Regular').length, package: ord.filter((o) => o.order_type === 'Package').length,
       sales: ord.filter((o) => o.status === 'Delivered').length,
@@ -859,7 +878,13 @@ function getReport(ctx, from, to) {
       .map((x) => ({ orderNo: x.order_no, type: x.order_type, customer: x.customer, product: x.product, qty: Number(x.qty), inStore: Number(x.in_store), toOrder: Number(x.to_order), status: x.purchase_status, eta: x.stock_eta ? L.ymdToDmy(x.stock_eta) : '' }));
     const lateTasks = (await db.query("select * from mgx.tasks where status='Pending' and planned < now() order by who, planned")).rows.map((x) => E.taskOut(b, x));
     const doneLate = (await db.query(`select * from mgx.tasks where status in ('Done','Done (auto)') and delay_hrs > 0 and (actual at time zone 'Asia/Kolkata')::date between $1 and $2 order by who, actual`, [r.f, r.t])).rows.map((x) => E.taskOut(b, x));
-    return { success: true, from: L.ymdToDmy(r.f), to: L.ymdToDmy(r.t),
+    const callStaff = (await db.query(`select staff, count(*) n, count(*) filter (where direction='inbound') i, count(*) filter (where direction='outbound') o,
+                                       count(*) filter (where direction='missed') m, count(*) filter (where direction='no_answer') na, coalesce(sum(duration_sec),0) secs,
+                                       count(distinct phone) customers
+                                       from mgx.calls where (call_at at time zone 'Asia/Kolkata')::date between $1 and $2 group by staff order by staff`, [r.f, r.t])).rows
+      .map((x) => ({ staff: x.staff || '—', total: Number(x.n), incoming: Number(x.i), outgoing: Number(x.o), missed: Number(x.m), noAnswer: Number(x.na),
+                     talkMin: Math.round(Number(x.secs) / 60), customers: Number(x.customers) }));
+    return { success: true, from: L.ymdToDmy(r.f), to: L.ymdToDmy(r.t), calls: callStaff,
       summary: { enquiries: enqs.length, orders: orders.length, regular: orders.filter((o) => o.order_type === 'Regular').length, package: orders.filter((o) => o.order_type === 'Package').length,
                  advance: L.money(adv), delivered: del.length, deliveredValue: L.money(del.reduce((t, x) => t + Number(x.t), 0)) },
       enquiries: enqs.map((e) => ({ enqNo: e.enq_no, date: L.ymdToDmy(e.enq_date), customer: e.customer, phone: e.phone, staff: e.staff, status: e.status, items: e.items })),
@@ -884,6 +909,8 @@ function exportAll() {
       FollowUps: await q(`select kind, ref_no, enq_no, fu_type, notes, to_char(next_date,'DD-MM-YYYY') next_date, rating, done_by, to_char(ts at time zone 'Asia/Kolkata','DD-MM-YYYY HH24:MI') at from mgx.followups order by id`),
       FMS_Tasks: await q(`select flow, ref_no, enq_no, customer, step_no, what, who, trigger, to_char(planned at time zone 'Asia/Kolkata','DD-MM-YYYY HH24:MI') planned,
                           to_char(actual at time zone 'Asia/Kolkata','DD-MM-YYYY HH24:MI') actual, status, delay_hrs, done_by, remarks from mgx.tasks order by id`),
+      Calls: await q(`select to_char(call_at at time zone 'Asia/Kolkata','DD-MM-YYYY HH24:MI:SS') at, enq_no, phone, customer_name, agent, staff, direction,
+                      duration_sec, call_status, summary, call_id from mgx.calls order by call_at desc limit 20000`),
       ActionLog: await q(`select to_char(ts at time zone 'Asia/Kolkata','DD-MM-YYYY HH24:MI:SS') at, action, details, user_name, ip from mgx.action_log order by id desc limit 5000`)
     } };
   });
@@ -1038,6 +1065,40 @@ function saveTemplates(ctx, pin, list, user) {
     return { success: true, message: 'Quotation templates saved.' };
   });
 }
+/** Nodzo call log sheet: link, column letters, agent names, ignore list. */
+function saveNodzo(ctx, pin, s, user) {
+  return saveSetup(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    s = (s && typeof s === 'object') ? s : {};
+    const st = await L.settings(db), staff = (await L.staffList(db)).filter((x) => x.active).map((x) => x.name);
+    const url = txt(s.url, 500);
+    if (url && !IMS.csvUrl(url)) return fail('Paste the full Google Sheet link of the Nodzo sheet (https://docs.google.com/spreadsheets/d/…).');
+    const cols = { dateCol: 'nz_date_col', agentCol: 'nz_agent_col', phoneCol: 'nz_phone_col', nameCol: 'nz_name_col', dirCol: 'nz_dir_col',
+                   durCol: 'nz_dur_col', sumCol: 'nz_sum_col', idCol: 'nz_id_col' };
+    for (const k of Object.keys(cols)) if (s[k] !== undefined && !/^[A-Za-z]{1,2}$/.test(txt(s[k], 2))) return fail('Column letters must be like A, C, E.');
+    const map = CALLS.parseAgentMap(txt(s.agentMap, 1000));
+    for (const k of Object.keys(map)) if (staff.indexOf(map[k]) < 0) return fail('Agent name "' + k + '" points to "' + map[k] + '", who is not in the active staff list.');
+    const dflt = txt(s.defaultStaff, 60); if (staff.indexOf(dflt) < 0) return fail('Choose the default staff from the list.');
+    const plat = txt(s.platform, 40); if (L.listOf(st.platforms).indexOf(plat) < 0) return fail('Choose the Sales Platform for call enquiries.');
+    const days = parseInt(s.newDays, 10); if (!(days >= 0 && days <= 365)) return fail('"New enquiry after" must be 0 to 365 days.');
+    const ignore = CALLS.phoneList(txt(s.ignore, 5000));
+    await L.setSetting(db, 'nz_url', url, user);
+    for (const k of Object.keys(cols)) if (s[k] !== undefined) await L.setSetting(db, cols[k], txt(s[k], 2).toUpperCase(), user);
+    await L.setSetting(db, 'nz_agent_map', Object.keys(map).map((k) => k.toUpperCase() + '=' + map[k]).join(', '), user);
+    await L.setSetting(db, 'nz_default_staff', dflt, user);
+    await L.setSetting(db, 'nz_platform', plat, user);
+    await L.setSetting(db, 'nz_new_days', String(days), user);
+    await L.setSetting(db, 'nz_ignore', ignore.join(', '), user);
+    // calls before this moment are history (counted, but no tasks): set once, when the link is first saved / changed
+    if (url && (url !== st.nz_url || !st.nz_since)) await L.setSetting(db, 'nz_since', L.fmtTs(L.nowMs()), user);
+    await L.log(db, ctx, 'SETUP_NODZO', url ? 'Nodzo sheet set' : 'Nodzo sheet cleared', user);
+    return { success: true, message: 'Nodzo settings saved.' };
+  });
+}
+function refreshCalls(ctx, user) {
+  return CALLS.syncCalls(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; });
+}
+
 /** Quotation templates Google Sheet (link + column letters). */
 function saveTplSheet(ctx, pin, s, user) {
   return saveSetup(async (db) => {
@@ -1100,11 +1161,11 @@ async function seed() {
     // v3.2: templates can come from a Google Sheet ('sheet') or be typed in Setup ('manual')
     await db.query("alter table mgx.quote_templates add column if not exists source text not null default 'manual'");
     const done = (await db.query("select value from mgx.settings where key='seeded'")).rows[0];
-    if (done) return { success: true };
-    if (!(await db.query('select 1 from mgx.staff limit 1')).rowCount) {
+    if (!done && !(await db.query('select 1 from mgx.staff limit 1')).rowCount) {
       const names = ['Santosh', 'Arif', 'Dinesh Sir', 'Subiya', 'Sheetal', 'Jahir', 'Sanjana'];
       for (let i = 0; i < names.length; i++) await db.query('insert into mgx.staff(name, sort_order) values ($1,$2) on conflict do nothing', [names[i], i]);
     }
+    // example steps for any FMS that has never had steps (also adds new FMS, e.g. Missed Call FMS, to running installs)
     for (const flow of Object.keys(E.DEFAULT_STEPS)) {
       if ((await db.query('select 1 from mgx.fms_steps where flow=$1 limit 1', [flow])).rowCount) continue;
       let n = 1;
@@ -1132,6 +1193,7 @@ const API = {
   getDashboard, getReport, exportAll: () => exportAll(),
   setAdminPin, checkPinOnly, saveStaff, saveSettings, saveHolidays, saveSteps, saveTemplates, saveIms, saveProducts,
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
+  saveNodzo, refreshCalls: (ctx, user) => refreshCalls(ctx, user),
   refreshData: () => { bump(); return Promise.resolve({ success: true }); }
 };
 
