@@ -138,7 +138,7 @@ function setTpl(){
   var draw=function(){
     $('sBody').innerHTML='<div class="sec" style="margin-top:0">📄 Templates from Google Sheet</div>'+
       '<div class="alert info">Open your <b>Standard Quotation</b> tab, copy the link from the address bar (it ends with <b>#gid=…</b>) and paste it here. The sheet must be shared <b>Anyone with the link → Viewer</b>. '+
-      'Rows with the same <b>Template Name</b> make one template. The app reads the sheet every 10 minutes and when you press Refresh — it never changes your sheet.</div>'+
+      'Rows with the same <b>Template Name</b> make one template. The app reads the sheet every minute and when you press Refresh — it never changes your sheet.</div>'+
       '<div class="fg"><div class="f full"><label>Standard Quotation sheet link</label><input id="tpU" value="'+esc(st.tpl_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=…"></div>'+
       col('tpN','Template Name column',st.tpl_name_col)+col('tpP','Item Description column',st.tpl_product_col)+col('tpQ','Qty column',st.tpl_qty_col)+
       col('tpR','Amount (rate) column',st.tpl_rate_col)+col('tpW','Warranty / notes column (optional)',st.tpl_note_col)+'</div>'+
@@ -174,7 +174,7 @@ function setNodzo(){
   var col=function(id,label,v){ return '<div class="f"><label>'+label+'</label><input id="'+id+'" maxlength="2" value="'+esc(v)+'"></div>'; };
   $('sBody').innerHTML='<div class="alert info"><b>How it works:</b> every caller (phone number) becomes <b>one enquiry</b> in the Enquiry List and all their calls are counted on it. '+
     'A <b>missed</b> call opens a “Call back” task (Missed Call FMS — set WHO / WHEN in FMS Steps). When Nodzo shows a connected incoming or outgoing call to that customer, the task closes by itself with the real call time. '+
-    'Every caller&rsquo;s enquiry runs the Enquiry FMS (for older calls the deadline is counted from the import time). Missed calls from before you saved this link are only counted — no call-back task. The app reads the sheet every 10 minutes and never changes it. '+
+    'Every caller&rsquo;s enquiry runs the Enquiry FMS (for older calls the deadline is counted from the import time). Missed calls from before you saved this link are only counted — no call-back task. The app reads the sheet every minute and never changes it. '+
     'Share the sheet as <b>Anyone with the link → Viewer</b>.</div>'+
     '<div class="fg"><div class="f full"><label>Nodzo sheet link</label><input id="nzU" value="'+esc(s.nz_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"></div>'+
     col('nzD','Date & Time column',s.nz_date_col)+col('nzA','Agent Name column',s.nz_agent_col)+col('nzP','Customer Phone column',s.nz_phone_col)+col('nzN','Customer Name column',s.nz_name_col)+
@@ -182,15 +182,26 @@ function setNodzo(){
     '<div class="fg" style="margin-top:10px"><div class="f"><label>Agent names → staff (e.g. OFFICE=Subiya)</label><input id="nzM" value="'+esc(s.nz_agent_map)+'"></div>'+
     '<div class="f"><label>Unknown agent → staff</label><select id="nzF">'+opts(staff,s.nz_default_staff)+'</select></div>'+
     '<div class="f"><label>Sales Platform for call enquiries</label><select id="nzL">'+opts(B.lists.platforms,s.nz_platform)+'</select></div>'+
-    '<div class="f"><label>New enquiry if last one closed more than … days ago</label><input id="nzW" type="number" min="0" max="365" value="'+esc(s.nz_new_days||30)+'"></div>'+
+    '<div class="f"><label>New enquiry if the last one had no activity for more than … days</label><input id="nzW" type="number" min="0" max="365" value="'+esc(s.nz_new_days||30)+'"></div>'+
     '<div class="f full"><label>Ignore these numbers (vendors, family, own phones — staff numbers are ignored automatically)</label><textarea id="nzX" rows="2" placeholder="9886166093, 7676888727">'+esc(s.nz_ignore)+'</textarea></div></div>'+
     '<p class="small">Tasks are made for calls after: <b>'+esc(s.nz_since||'(when you first save the link)')+'</b><br>Last read: <b>'+esc(s.nz_last_result||'never')+'</b></p>'+
-    '<div class="acts"><button class="btn l" id="nzRef">↻ Read calls now</button><button class="btn p" id="nzSave">💾 Save Nodzo settings</button></div>';
+    '<div class="acts"><button class="btn l" id="nzRef">↻ Read calls now</button><button class="btn p" id="nzSave">💾 Save Nodzo settings</button></div>'+
+    '<div class="sec">⚡ Instant link (calls appear within seconds)</div>'+
+    '<div class="alert info">The sheet is read <b>every minute</b>. For calls to appear <b>instantly</b>, give this link to Nodzo (Settings → Integrations → <b>Webhook</b>), '+
+    'or to Zapier / Make (“Webhooks → POST”). Each finished call is then sent straight to the app. The link works without the shop passcode, so keep it private; '+
+    'press “Make new link” if it ever leaks (the old link stops working).</div>'+
+    '<div class="fg"><div class="f full"><label>Instant link (POST, JSON)</label><input id="nzH" readonly placeholder="(no link yet — press Make link)"></div></div>'+
+    '<div class="acts"><button class="btn l" id="nzHc">📋 Copy</button><button class="btn p" id="nzHm">⚡ Make link</button></div>';
   var vals=function(){ return {url:$('nzU').value,dateCol:$('nzD').value,agentCol:$('nzA').value,phoneCol:$('nzP').value,nameCol:$('nzN').value,dirCol:$('nzR').value,durCol:$('nzT').value,
     sumCol:$('nzS').value,idCol:$('nzI').value,agentMap:$('nzM').value,defaultStaff:$('nzF').value,platform:$('nzL').value,newDays:$('nzW').value,ignore:$('nzX').value}; };
   $('nzSave').onclick=function(){ var btn=this; api('saveNodzo',[PIN,vals(),me()||'Admin'],function(){ toast('Saved — reading calls (first time can take a minute)…','info');
     api('refreshCalls',[me()||'Admin'],function(){ DATA={}; rebootSetup(); },null,false); },btn); };
   $('nzRef').onclick=function(){ api('refreshCalls',[me()||'Admin'],function(){ DATA={}; rebootSetup(); },this); };
+  api('getNodzoHook',[PIN],function(r){ if($('nzH')){ $('nzH').value=r.url||''; $('nzHm').innerHTML=r.url?'⚡ Make new link':'⚡ Make link'; } },null,true);
+  $('nzHm').onclick=function(){ if($('nzH').value&&!confirm('Make a new link? The old link stops working — update it in Nodzo / Zapier too.')) return;
+    api('makeNodzoHook',[PIN,me()||'Admin'],function(r){ $('nzH').value=r.url; $('nzHm').innerHTML='⚡ Make new link'; },this); };
+  $('nzHc').onclick=function(){ var v=$('nzH').value; if(!v) return toast('Make the link first','err');
+    (navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(function(){ toast('Link copied','ok'); },function(){ $('nzH').select(); toast('Press Ctrl + C to copy','info'); }); };
 }
 
 // ── IMS Google Sheet + products by hand ───────────────────────────────
