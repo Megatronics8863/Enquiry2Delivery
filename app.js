@@ -105,8 +105,8 @@ function getBoot(ctx) {
     const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash') pub[k] = b.st[k]; });
     const triggers = {};
     Object.keys(E.FLOWS).forEach((f) => { triggers[f] = Object.keys(E.trigSet(f)).map((k) => ({ key: k, label: E.trigSet(f)[k].label })); });
-    const templates = (await db.query('select id, name, items from mgx.quote_templates where active order by name')).rows
-      .map((r) => ({ id: Number(r.id), name: r.name, items: r.items }));
+    const templates = (await db.query("select id, name, items, source from mgx.quote_templates where active order by case when source='sheet' then 0 else 1 end, id")).rows
+      .map((r) => ({ id: Number(r.id), name: r.name, items: r.items, source: r.source }));
     const holList = Object.keys(b.hol).sort().map((d) => ({ date: L.ymdToDmy(d), desc: b.hol[d] }));
     return { success: true, settings: pub, pinSet: !!b.st.admin_pin_hash, staff: b.staff, holidays: holList,
              lists: { platforms: L.listOf(b.st.platforms), priorities: L.listOf(b.st.priorities), paymentModes: L.listOf(b.st.payment_modes) },
@@ -985,14 +985,35 @@ function saveTemplates(ctx, pin, list, user) {
       const it = cleanItems(t.items, { required: true }); if (!it.ok) return fail('Template "' + name + '": ' + it.error);
       const items = it.items.map((x) => ({ product: x.product, qty: x.qty, rate: x.amount, gst: x.gst }));
       const id = parseInt(t.id, 10);
-      if (id > 0 && (await db.query('update mgx.quote_templates set name=$2, items=$3, active=true, updated_at=now(), updated_by=$4 where id=$1', [id, name, JSON.stringify(items), txt(user, 60)])).rowCount) keep.push(id);
-      else keep.push(Number((await db.query('insert into mgx.quote_templates(name, items, updated_by) values ($1,$2,$3) returning id', [name, JSON.stringify(items), txt(user, 60)])).rows[0].id));
+      if (id > 0 && (await db.query("update mgx.quote_templates set name=$2, items=$3, active=true, updated_at=now(), updated_by=$4 where id=$1 and source='manual'", [id, name, JSON.stringify(items), txt(user, 60)])).rowCount) keep.push(id);
+      else keep.push(Number((await db.query("insert into mgx.quote_templates(name, items, source, updated_by) values ($1,$2,'manual',$3) returning id", [name, JSON.stringify(items), txt(user, 60)])).rows[0].id));
     }
-    await db.query('update mgx.quote_templates set active=false, updated_at=now() where active and not (id = any($1::bigint[]))', [keep]);
+    // only templates typed in the app are switched off here; templates from the sheet follow the sheet
+    await db.query("update mgx.quote_templates set active=false, updated_at=now() where active and source='manual' and not (id = any($1::bigint[]))", [keep]);
     await L.log(db, ctx, 'SETUP_TEMPLATES', keep.length + ' templates', user);
     return { success: true, message: 'Quotation templates saved.' };
   });
 }
+/** Quotation templates Google Sheet (link + column letters). */
+function saveTplSheet(ctx, pin, s, user) {
+  return save(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    s = (s && typeof s === 'object') ? s : {};
+    const url = txt(s.url, 500);
+    if (url && !IMS.csvUrl(url)) return fail('Paste the full Google Sheet link (https://docs.google.com/spreadsheets/d/…). Open the "Standard Quotation" tab first so the link ends with its #gid=.');
+    for (const k of ['nameCol', 'productCol', 'qtyCol', 'rateCol']) if (!/^[A-Za-z]{1,2}$/.test(txt(s[k], 2))) return fail('Column letters must be like A, C, D.');
+    if (txt(s.noteCol, 2) && !/^[A-Za-z]{1,2}$/.test(txt(s.noteCol, 2))) return fail('Warranty / notes column must be a letter (or empty).');
+    await L.setSetting(db, 'tpl_url', url, user);
+    const map = { nameCol: 'tpl_name_col', productCol: 'tpl_product_col', qtyCol: 'tpl_qty_col', rateCol: 'tpl_rate_col', noteCol: 'tpl_note_col' };
+    for (const k of Object.keys(map)) await L.setSetting(db, map[k], txt(s[k], 2).toUpperCase(), user);
+    await L.log(db, ctx, 'SETUP_TEMPLATE_SHEET', url ? 'templates sheet link set' : 'templates sheet link cleared', user);
+    return { success: true, message: 'Templates sheet saved. Press "↻ Refresh templates now" to read it.' };
+  });
+}
+function refreshTemplates(ctx, user) {
+  return IMS.syncTemplates(ctx, txt(user, 60)).then((r) => { if (r.success) bump(); return r; });
+}
+
 function saveIms(ctx, pin, s, user) {
   return save(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
@@ -1032,6 +1053,8 @@ async function seed() {
   return withTx(async (db) => {
     // v3.1: Sales Head on quotations (added safely, nothing removed)
     await db.query("alter table mgx.quotations add column if not exists sales_head text not null default ''");
+    // v3.2: templates can come from a Google Sheet ('sheet') or be typed in Setup ('manual')
+    await db.query("alter table mgx.quote_templates add column if not exists source text not null default 'manual'");
     const done = (await db.query("select value from mgx.settings where key='seeded'")).rows[0];
     if (done) return { success: true };
     if (!(await db.query('select 1 from mgx.staff limit 1')).rowCount) {
@@ -1064,6 +1087,7 @@ const API = {
   logWa, getTasks: () => getTasks(), markTaskDone, taskReminder,
   getDashboard, getReport, exportAll: () => exportAll(),
   setAdminPin, checkPinOnly, saveStaff, saveSettings, saveHolidays, saveSteps, saveTemplates, saveIms, saveProducts,
+  saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
   refreshData: () => { bump(); return Promise.resolve({ success: true }); }
 };
 
