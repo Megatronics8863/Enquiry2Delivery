@@ -176,10 +176,10 @@ function waFor(b, ctx, t) {
 async function openTask(db, b, flow, refNo, info, no, fromMs) {
   const steps = b.steps[flow], st = steps[no - 1];
   const planned = new Date(L.addWork(b.cal, fromMs, st.when, st.unit));
-  const afterId = await maxEventId(db);
+  // after_event_id = newest action so far (worked out inside the same insert: one trip)
   const r = await db.query(`insert into mgx.tasks(flow, ref_no, enq_no, customer, step_no, total_steps, what, who, how, trigger, planned, status, after_event_id)
-                            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Pending',$12) returning *`,
-    [flow, refNo, info.enq_no || '', info.customer || '', no, steps.length, st.what, st.who, st.how, st.trigger, planned, afterId]);
+                            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Pending',(select coalesce(max(id),0) from mgx.events)) returning *`,
+    [flow, refNo, info.enq_no || '', info.customer || '', no, steps.length, st.what, st.who, st.how, st.trigger, planned]);
   return r.rows[0];
 }
 async function finishTask(db, b, t, status, user, remarks) {
@@ -197,11 +197,12 @@ async function finishTask(db, b, t, status, user, remarks) {
 async function advance(db, b, ctx, flow, refNo, user) {
   const steps = b.steps[flow] || [];
   const opened = [];
-  const txNow = L.toMs((await db.query('select now() as n')).rows[0].n);   // tasks made in this same save have created_at = txNow
+  if (!steps.length) return [];
   for (let guard = 0; guard < 2 * MAX_STEPS + 5; guard++) {
-    const t = (await db.query("select * from mgx.tasks where flow=$1 and ref_no=$2 and status='Pending' order by id desc limit 1 for update", [flow, refNo])).rows[0];
+    // pending step + "was it opened in this same save?" (created_at = now() of this save) in one trip
+    const t = (await db.query("select *, (created_at = now()) as just_opened from mgx.tasks where flow=$1 and ref_no=$2 and status='Pending' order by id desc limit 1 for update", [flow, refNo])).rows[0];
     if (!t) break;
-    const justOpened = L.toMs(t.created_at) === txNow;           // opened by this same save → finishing now is automatic
+    const justOpened = !!t.just_opened;                          // opened by this same save → finishing now is automatic
     let doneStep = 0;
     if (await checkTrigger(db, flow, refNo, t.trigger, Number(t.after_event_id))) {
       await finishTask(db, b, t, justOpened ? 'Done (auto)' : 'Done', justOpened ? 'Auto' : user, justOpened ? 'Condition already met' : '');
@@ -227,12 +228,9 @@ async function advance(db, b, ctx, flow, refNo, user) {
     opened.push(nt);
   }
   // only tasks that are still pending need a WhatsApp
-  const out = [];
-  for (const o of opened) {
-    const cur = (await db.query('select * from mgx.tasks where id=$1', [o.id])).rows[0];
-    if (cur && cur.status === 'Pending') out.push(waFor(b, ctx, cur));
-  }
-  return out;
+  if (!opened.length) return [];
+  const cur = (await db.query("select * from mgx.tasks where id = any($1::bigint[]) and status='Pending' order by id", [opened.map((o) => o.id)])).rows;
+  return cur.map((t) => waFor(b, ctx, t));
 }
 
 /** Start a flow for a new enquiry / order (step 1 planned from now). */
@@ -242,8 +240,9 @@ async function startFlow(db, b, ctx, flow, refNo, info, user) {
   if (exists.rowCount) return advance(db, b, ctx, flow, refNo, user);
   const t = await openTask(db, b, flow, refNo, info, 1, L.nowMs());
   const more = await advance(db, b, ctx, flow, refNo, user);
-  const cur = (await db.query('select * from mgx.tasks where id=$1', [t.id])).rows[0];
-  return (cur.status === 'Pending' ? [waFor(b, ctx, cur)] : []).concat(more);
+  // step 1 still waiting? (if advance moved on, more[] already holds the new step)
+  const still = more.length ? false : (await db.query("select 1 from mgx.tasks where id=$1 and status='Pending'", [t.id])).rowCount > 0;
+  return (still ? [waFor(b, ctx, t)] : []).concat(more);
 }
 /** Close every still-open step of a record (e.g. enquiry Lost / Ordered without a Close step). */
 async function closeOpen(db, b, flow, refNo, user, reason) {
