@@ -59,6 +59,74 @@ function readProducts(text, st) {
   return out;
 }
 
+/** Read a shared Google Sheet tab as CSV text. Throws a clear message if Google refuses. */
+async function fetchSheet(link, fetchFn) {
+  const url = csvUrl(link);
+  if (!url) throw new Error('Sheet link is not set.');
+  const res = await (fetchFn || fetch)(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error('Google answered ' + res.status + ' — is the sheet shared "Anyone with the link"?');
+  const text = await res.text();
+  if (/^\s*<!DOCTYPE html|<html/i.test(text.slice(0, 200))) throw new Error('Google sent a sign-in page — share the sheet as "Anyone with the link → Viewer".');
+  return text;
+}
+
+/**
+ * Quotation templates sheet → [{name, items:[{product, qty, rate, gst, notes}]}]
+ * One row per product; rows with the same Template Name form one template (order kept).
+ * Empty Qty → 1, empty Amount → 0. Row 1 = headings.
+ */
+function readTemplates(text, st) {
+  const ti = colIndex(st.tpl_name_col, 0), pi = colIndex(st.tpl_product_col, 2), qi = colIndex(st.tpl_qty_col, 3),
+        ri = colIndex(st.tpl_rate_col, 4), ni = st.tpl_note_col ? colIndex(st.tpl_note_col, -1) : -1;
+  const map = {}, order = [];
+  parseCsv(text).slice(1).forEach((r) => {
+    const name = L.txt(r[ti], 100), product = L.txt(r[pi], 200);
+    if (!name || !product) return;
+    if (!map[name]) { map[name] = []; order.push(name); }
+    if (map[name].length >= 100) return;
+    const q = L.num(r[qi]), a = L.num(r[ri]);
+    map[name].push({ product, qty: q !== null && q > 0 ? q : 1, rate: a !== null && a >= 0 ? a : 0, gst: 18,
+                     notes: ni >= 0 ? L.txt(r[ni], 300) : '' });
+  });
+  return order.slice(0, 200).map((n) => ({ name: n, items: map[n] }));
+}
+let tplRunning = false;
+/** Read the quotation templates sheet into mgx.quote_templates (source = 'sheet'). Never deletes. */
+async function syncTemplates(ctx, user, fetchFn) {
+  if (tplRunning) return { success: false, error: 'Templates are already being refreshed — wait a moment.' };
+  tplRunning = true;
+  try {
+    const st = await withTx(async (db) => ({ success: true, st: await L.settings(db) }), false);
+    if (!st.success) return st;
+    if (!csvUrl(st.st.tpl_url)) return { success: false, error: 'Quotation templates sheet link is not set (Setup → Quote Templates).' };
+    let list;
+    try { list = readTemplates(await fetchSheet(st.st.tpl_url, fetchFn), st.st); }
+    catch (e) {
+      const msg = 'Templates read failed: ' + String(e.message || e).slice(0, 200);
+      await withTx(async (db) => { await L.setSetting(db, 'tpl_last_result', msg, 'System'); return { success: true }; }, true);
+      return { success: false, error: msg };
+    }
+    if (!list.length) return { success: false, error: 'No templates found in the sheet — check the column letters in Setup.' };
+    return await withTx(async (db) => {
+      for (const t of list) {
+        const r = await db.query("update mgx.quote_templates set items=$2, active=true, updated_at=now(), updated_by=$3 where source='sheet' and name=$1",
+          [t.name, JSON.stringify(t.items), L.txt(user, 60) || 'Auto']);
+        if (!r.rowCount) await db.query("insert into mgx.quote_templates(name, items, source, updated_by) values ($1,$2,'sheet',$3)", [t.name, JSON.stringify(t.items), L.txt(user, 60) || 'Auto']);
+      }
+      // templates removed from the sheet are kept but switched off
+      await db.query("update mgx.quote_templates set active=false, updated_at=now() where source='sheet' and active and not (name = any($1::text[]))", [list.map((t) => t.name)]);
+      const msg = list.length + ' templates (' + list.reduce((n, t) => n + t.items.length, 0) + ' lines) read at ' + L.fmtTs(L.nowMs());
+      await L.setSetting(db, 'tpl_last_result', msg, user || 'System');
+      await L.log(db, ctx, 'TEMPLATES_SYNC', msg, user || 'System');
+      return { success: true, message: 'Quotation templates refreshed: ' + list.length + ' templates.' };
+    }, true);
+  } catch (e) {
+    return { success: false, error: 'Templates refresh failed: ' + String(e.message || e).slice(0, 200) };
+  } finally {
+    tplRunning = false;
+  }
+}
+
 let running = false;
 /** Read the IMS sheet and update the products table. fetchFn can be replaced in tests. */
 async function syncIms(ctx, user, fetchFn) {
@@ -104,4 +172,4 @@ async function syncIms(ctx, user, fetchFn) {
   }
 }
 
-module.exports = { csvUrl, colIndex, parseCsv, readProducts, syncIms };
+module.exports = { csvUrl, colIndex, parseCsv, readProducts, syncIms, readTemplates, syncTemplates };
