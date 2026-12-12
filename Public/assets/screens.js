@@ -301,7 +301,7 @@ function pgEnq(){
     '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date">'+
     '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
     '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date</th><th>Customer</th><th>Phone</th><th class="hide-m">Place</th><th class="hide-m">Platform</th><th class="hide-m">Staff</th>'+
-    '<th style="min-width:360px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="13" class="muted">Loading…</td></tr></tbody></table></div>'+
+    '<th style="min-width:230px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="13" class="muted">Loading…</td></tr></tbody></table></div>'+
     '<div id="enqMore"></div></div>';
   var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
   if(kept('enq')) drawEnq();
@@ -510,12 +510,12 @@ setInterval(function(){
 },60000);
 
 /**
- * INSTANT UPDATE: every 10 seconds ask the server one tiny question — "has anything
+ * INSTANT UPDATE: every 3 seconds ask the server one tiny question — "has anything
  * changed?" (a new Nodzo call, someone else's save). Only if yes, the open list is
  * re-loaded quietly. Same rules as above: visible tab, no window open, nobody typing.
  */
 var LAST_VER=null, VER_BUSY=false;
-setInterval(function(){
+function verTick(){
   if(!B||document.hidden||VER_BUSY) return;
   VER_BUSY=true;
   quietCheck(function(r){
@@ -527,8 +527,10 @@ setInterval(function(){
     else if(PAGE==='tasks') api('getTasks',[],function(x){ TASKS=x; lsSet('d_tasks',x); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
     else refreshTaskCount();
   });
-},10000);
-/** The 10-second check: completely silent (no pop-ups if the internet blinks), gives up after 8 s. */
+}
+setInterval(verTick,3000);                          // the check itself is tiny: one number from server memory, no database
+document.addEventListener('visibilitychange',function(){ if(!document.hidden) verTick(); });   // back on this tab → check at once
+/** The 3-second check: completely silent (no pop-ups if the internet blinks), gives up after 8 s (a slow check never stacks: VER_BUSY). */
 function quietCheck(onOk){
   var ctrl=('AbortController' in window)?new AbortController():null, stop=setTimeout(function(){ if(ctrl) ctrl.abort(); },8000);
   fetch('/api/listVersion',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-FMS':'1'},body:'{"args":[]}',signal:ctrl?ctrl.signal:undefined})
