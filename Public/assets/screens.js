@@ -298,16 +298,17 @@ function pgEnq(){
     '<select id="efS" onchange="efSet()"><option value="">All Status</option>'+opts(B.enqStatuses,EF.s)+'<option value="__open"'+(EF.s==='__open'?' selected':'')+'>Open (not closed)</option><option value="__cb"'+(EF.s==='__cb'?' selected':'')+'>☎ Missed call — call back</option>'+
     '<option value="__nz"'+(EF.s==='__nz'?' selected':'')+'>📞 Made from Nodzo calls</option></select>'+
     '<select id="efSt" onchange="efSet()"><option value="">All Staff</option>'+opts(staffNames(),EF.st)+'</select>'+
-    '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date">'+
+    '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date — shows enquiries made OR called on this day">'+
+    '<select id="efO" onchange="efSet()" title="Order of the list"><option value="">Latest call first</option><option value="enq"'+(EF.o==='enq'?' selected':'')+'>Enquiry date (newest first)</option></select>'+
     '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
-    '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date</th><th>Customer</th><th>Phone</th><th class="hide-m">Place</th><th class="hide-m">Platform</th><th class="hide-m">Staff</th>'+
+    '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date &amp; Time</th><th>Customer</th><th>Phone</th><th class="hide-m">Place</th><th class="hide-m">Platform</th><th class="hide-m">Staff</th>'+
     '<th style="min-width:230px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="13" class="muted">Loading…</td></tr></tbody></table></div>'+
     '<div id="enqMore"></div></div>';
   var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
   if(kept('enq')) drawEnq();
   api('getEnquiries',[],function(r){ keep('enq',r.rows); drawEnq(); },null,true);
 }
-function efSet(){ EF={s:$('efS').value,st:$('efSt').value,q:$('efQ').value.trim().toLowerCase(),d:$('efD').value}; lsSet('ef',EF); SHOW=150; drawEnq(); }
+function efSet(){ EF={s:$('efS').value,st:$('efSt').value,q:$('efQ').value.trim().toLowerCase(),d:$('efD').value,o:$('efO')?$('efO').value:''}; lsSet('ef',EF); SHOW=150; drawEnq(); }
 function drawEnq(){
   if(!$('enqBody')) return;
   var rows=(DATA.enq||[]).filter(function(e){
@@ -316,10 +317,13 @@ function drawEnq(){
     if(EF.s==='__nz'&&!e.fromNodzo) return false;
     if(EF.s&&EF.s.charAt(0)!=='_'&&e.status!==EF.s) return false;
     if(EF.st&&e.staff!==EF.st) return false;
-    if(EF.d&&e.date!==ymdToDmy(EF.d)) return false;
+    if(EF.d){ var dd=ymdToDmy(EF.d); if(e.date!==dd&&!(e.calls&&(e.calls.days||[]).indexOf(dd)>=0)) return false; }
     if(EF.q&&(e.enqNo+' '+e.customer+' '+e.phone+' '+e.place).toLowerCase().indexOf(EF.q)<0) return false;
     return true;
   });
+  // order: latest call first (server order) or by enquiry date-time
+  if(EF.o==='enq') rows=rows.slice().sort(function(a,b){ return ((b.atMs||0)-(a.atMs||0))||(a.enqNo<b.enqNo?1:-1); });
+  else rows=rows.slice().sort(function(a,b){ return ((b.lastMs||0)-(a.lastMs||0))||(a.enqNo<b.enqNo?1:-1); });
   var part=rows.slice(0,SHOW);
   $('enqBody').innerHTML=part.length?part.map(enqRow).join(''):'<tr><td colspan="13" class="muted">No enquiries</td></tr>';
   $('enqMore').innerHTML=rows.length>SHOW?'<div class="c" style="margin-top:10px"><button class="btn l" onclick="SHOW+=300;drawEnq()">Show more ('+(rows.length-SHOW)+' more)</button></div>':'<div class="small muted" style="margin-top:6px">'+rows.length+' enquiries</div>';
@@ -329,7 +333,7 @@ function enqRow(e){
   var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+'</div>'; }).join('');
   var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
     '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
-  return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+'</td>'+
+  return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+(e.time?'<div class="small muted">🕒 '+esc(e.time)+'</div>':'')+'</td>'+
     '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+(e.fromNodzo?'<div class="small muted">📞 from Nodzo</div>':'')+'</td>'+
     '<td>'+esc(e.phone)+callBadge(e)+'</td>'+
     '<td class="hide-m">'+esc(e.place)+'</td><td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m">'+esc(e.staff)+'</td><td>'+items+'</td>'+
@@ -342,7 +346,8 @@ function enqRow(e){
 function callBadge(e){
   var c=e.calls; if(!c) return '';
   var h='<div class="small" title="Incoming '+c.incoming+' · Outgoing '+c.outgoing+' · Missed '+c.missed+' · No answer '+c.noAnswer+' · last '+esc(c.last)+'">📞 <b>'+c.n+'</b> call'+(c.n>1?'s':'')+
-        (c.missed?' · <span class="red">'+c.missed+' missed</span>':'')+'</div>';
+        (c.missed?' · <span class="red">'+c.missed+' missed</span>':'')+'</div>'+
+        (c.last?'<div class="small muted">last call: '+esc(c.last.slice(0,5))+' '+esc(c.lastTime||c.last.slice(11))+'</div>':'');   // "last call: 12-12 01:05 PM"
   if(e.callTask){ var d=dueInfo(e.callTask); h+='<div class="bd '+(d.cls==='late'?'bad':'wn')+'" style="cursor:pointer" onclick="openEnq('+jsq(e.enqNo)+')">☎ Call back · '+esc(e.callTask.who)+(d.cls==='late'?' · LATE':'')+'</div>'; }
   return h;
 }
@@ -503,7 +508,7 @@ function crmWa(no){
  */
 setInterval(function(){
   if(!B||document.hidden||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
-  var a=document.activeElement; if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.id!=='efQ') return;
+  if(editingRow()) return;
   if(PAGE==='enq') api('getEnquiries',[],function(r){ keep('enq',r.rows); if(PAGE==='enq') drawEnq(); },null,true);
   else if(PAGE==='tasks') api('getTasks',[],function(r){ TASKS=r; lsSet('d_tasks',r); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
   else refreshTaskCount();
@@ -522,7 +527,7 @@ function verTick(){
     VER_BUSY=false;
     var changed=LAST_VER!==null&&r.v!==LAST_VER; LAST_VER=r.v;
     if(!changed||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
-    var a=document.activeElement; if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.id!=='efQ') { LAST_VER=null; return; }   // try again next time
+    if(editingRow()) { LAST_VER=null; return; }   // someone is changing a row → try again next time
     if(PAGE==='enq') api('getEnquiries',[],function(x){ keep('enq',x.rows); if(PAGE==='enq') drawEnq(); },null,true);
     else if(PAGE==='tasks') api('getTasks',[],function(x){ TASKS=x; lsSet('d_tasks',x); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
     else refreshTaskCount();
@@ -530,6 +535,11 @@ function verTick(){
 }
 setInterval(verTick,3000);                          // the check itself is tiny: one number from server memory, no database
 document.addEventListener('visibilitychange',function(){ if(!document.hidden) verTick(); });   // back on this tab → check at once
+/**
+ * true only while someone is using a box INSIDE a table row (e.g. the Status dropdown of an enquiry):
+ * redrawing then would lose their change. The "I am" name, filters and search do NOT pause updates.
+ */
+function editingRow(){ var a=document.activeElement; return !!(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.closest&&a.closest('tbody')); }
 /** The 3-second check: completely silent (no pop-ups if the internet blinks), gives up after 8 s (a slow check never stacks: VER_BUSY). */
 function quietCheck(onOk){
   var ctrl=('AbortController' in window)?new AbortController():null, stop=setTimeout(function(){ if(ctrl) ctrl.abort(); },8000);
