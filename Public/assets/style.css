@@ -52,8 +52,14 @@ input:focus,select:focus,textarea:focus{outline:2px solid #93c5fd;border-color:#
 /* ── Tables ── */
 .tw{overflow:auto;border-radius:10px;border:1px solid var(--bd);background:#fff}
 table{border-collapse:collapse;width:100%}
-th{background:var(--pr);color:#fff;text-align:left;font-size:12.5px;padding:10px 9px;white-space:nowrap;position:sticky;top:0;z-index:1}
-td{padding:9px;border-bottom:1px solid #edf0f5;vertical-align:middle;font-size:13.5px}
+/* Headings may wrap to 2 lines so every table fits the screen width */
+th{background:var(--pr);color:#fff;text-align:left;font-size:12px;padding:8px 7px;white-space:normal;line-height:1.25;vertical-align:bottom;position:sticky;top:0;z-index:2}
+td{padding:7px;border-bottom:1px solid #edf0f5;vertical-align:middle;font-size:13px;overflow-wrap:anywhere}
+td .btn,td .bd,td a.lnk{overflow-wrap:normal}
+/* FROZEN HEADINGS: on every page each table scrolls inside its own box (max one screen high),
+   so the column headings stay on top while you scroll the rows. Windows (pop-ups) are not affected. */
+#app .tw{max-height:calc(100vh - 130px)}
+#app .tw thead th,#app .tw tr:first-child th{box-shadow:0 1px 0 rgba(0,0,0,.15)}
 tr:hover td{background:#f8fafc}
 td input,td select{padding:5px 7px;font-size:13px}
 td input.n{width:70px} td input.d{width:140px}
@@ -133,4 +139,5 @@ pre.wa{white-space:pre-wrap;background:#f1f5f9;padding:10px;border-radius:8px;fo
   #newEnqBtn{padding:6px 8px;font-size:12px} #nav select{max-width:105px}
   .hide-m{display:none}
   .kpis{grid-template-columns:1fr 1fr}
+  td{overflow-wrap:normal}                 /* phones: tables scroll sideways instead of squashing words */
 }
