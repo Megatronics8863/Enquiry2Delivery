@@ -6,10 +6,12 @@ var STAB=lsGet('stab')||'steps', SFLOW='ENQ', ED=null;
 function pgSetup(){
   if(!B.pinSet) return setupPinFirst();
   if(!PIN){
-    $('app').innerHTML=head('Setup')+'<div class="card" style="max-width:420px"><div class="f"><label>Admin PIN</label><input id="pinIn" type="password" inputmode="numeric" maxlength="8"></div>'+
+    $('app').innerHTML=head('Setup')+'<div class="card" style="max-width:420px"><div class="f"><label>Admin PIN</label><input id="pinIn" type="password" autocomplete="new-password" data-lpignore="true" inputmode="numeric" maxlength="8"></div>'+
       '<div class="acts"><button class="btn p" id="pinGo">Unlock Setup</button></div></div>';
-    var go2=function(){ var p=$('pinIn').value; api('checkPinOnly',[p],function(){ PIN=p; pgSetup(); },$('pinGo')); };
-    $('pinGo').onclick=go2; $('pinIn').onkeydown=function(e){ if(e.key==='Enter') go2(); }; $('pinIn').focus();
+    var go2=function(){ var p=$('pinIn').value; if(!/^\d{4,8}$/.test(p)) return toast('Type the Admin PIN (4–8 digits)','err');
+      $('pinIn').value='';                                                   // never left in the box
+      api('checkPinOnly',[p],function(){ PIN=p; PIN_LAST=Date.now(); pgSetup(); },$('pinGo')); };
+    $('pinGo').onclick=go2; $('pinIn').onkeydown=function(e){ if(e.key==='Enter') go2(); }; $('pinIn').value=''; $('pinIn').focus();
     return;
   }
   var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['nodzo','📞 Nodzo Calls'],['imp','📥 Import old data'],['pin','🔑 Admin PIN']];
@@ -21,7 +23,7 @@ function pgSetup(){
 function rebootSetup(){ api('getBoot',[],function(r){ B=r; lsSet('boot',r); fillMe(); pgSetup(); },null,true); }
 function setupPinFirst(){
   $('app').innerHTML=head('Setup')+'<div class="card" style="max-width:460px"><div class="alert info">First time: create the Admin PIN. Only the owner should know it — every Setup change needs it.</div>'+
-    '<div class="f"><label>New PIN (4–8 digits)</label><input id="np1" type="password" inputmode="numeric" maxlength="8"></div><div class="f" style="margin-top:8px"><label>Repeat PIN</label><input id="np2" type="password" inputmode="numeric" maxlength="8"></div>'+
+    '<div class="f"><label>New PIN (4–8 digits)</label><input id="np1" type="password" autocomplete="new-password" data-lpignore="true" inputmode="numeric" maxlength="8"></div><div class="f" style="margin-top:8px"><label>Repeat PIN</label><input id="np2" type="password" autocomplete="new-password" data-lpignore="true" inputmode="numeric" maxlength="8"></div>'+
     '<div class="acts"><button class="btn p" id="npGo">Create PIN</button></div></div>';
   $('npGo').onclick=function(){
     var a=$('np1').value, b=$('np2').value;
@@ -30,7 +32,7 @@ function setupPinFirst(){
   };
 }
 function setPin(){
-  $('sBody').innerHTML='<div style="max-width:420px"><div class="f"><label>Current PIN</label><input id="op" type="password" maxlength="8"></div><div class="f" style="margin-top:8px"><label>New PIN (4–8 digits)</label><input id="np" type="password" maxlength="8"></div>'+
+  $('sBody').innerHTML='<div style="max-width:420px"><div class="f"><label>Current PIN</label><input id="op" type="password" autocomplete="new-password" data-lpignore="true" maxlength="8"></div><div class="f" style="margin-top:8px"><label>New PIN (4–8 digits)</label><input id="np" type="password" autocomplete="new-password" data-lpignore="true" maxlength="8"></div>'+
     '<div class="acts"><button class="btn p" id="cpGo">Change PIN</button></div></div>';
   $('cpGo').onclick=function(){ var n=$('np').value; if(!/^\d{4,8}$/.test(n)) return toast('PIN must be 4 to 8 digits','err');
     api('setAdminPin',[$('op').value,n,me()||'Admin'],function(){ PIN=n; },this); };
