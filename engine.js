@@ -36,7 +36,8 @@ const MAX_STEPS = 20;
  */
 const TRIGGERS = {
   ENQ: {
-    QUOTE:      { label: 'Quote saved', type: 'event', kinds: ['QUOTE'] },
+    QUOTE:      { label: 'Quotation sent (✅ Sent button)', type: 'event', kinds: ['QUOTE_SENT'] },
+    QUOTE_SAVE: { label: 'Quotation saved (draft)', type: 'event', kinds: ['QUOTE'] },
     FOLLOWUP:   { label: 'Follow Up saved', type: 'event', kinds: ['FOLLOWUP'] },
     CUST_WA:    { label: 'WhatsApp sent to customer', type: 'event', kinds: ['CUST_WA', 'QUOTE_WA'] },
     CALL_TALK:  { label: 'Talked to customer on phone (Nodzo, connected call)', type: 'event', kinds: ['CALL_TALK'] },
@@ -73,7 +74,7 @@ const trigSet = (flow) => (flow === 'REG' || flow === 'PKG' ? TRIGGERS.ORDER : T
 /** Ready-made steps used the very first time (all editable in Setup). */
 const DEFAULT_STEPS = {
   ENQ: [
-    ['Send quotation to customer', 'Office Subiya', 4, 'Hours', 'Make the quotation (Quote button), save it and send the PDF on WhatsApp.', 'QUOTE'],
+    ['Send quotation to customer', 'Office Subiya', 4, 'Hours', 'Make the quotation (Quote button), save it, send the PDF on WhatsApp, then press ✅ Sent.', 'QUOTE'],
     ['Follow-up 1', 'Santosh', 1, 'Days', 'Call the customer, answer questions, save the Follow Up with remarks.', 'FOLLOWUP'],
     ['Follow-up 2', 'Santosh', 2, 'Days', 'Call again / invite for demo, save the Follow Up.', 'FOLLOWUP'],
     ['Close: Order or Lost', 'Santosh', 1, 'Days', 'Press Order (Regular / Package) or set Status = Lost Customer with reason.', 'CLOSE']
