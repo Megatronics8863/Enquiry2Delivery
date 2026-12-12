@@ -509,5 +509,33 @@ setInterval(function(){
   else refreshTaskCount();
 },60000);
 
+/**
+ * INSTANT UPDATE: every 10 seconds ask the server one tiny question — "has anything
+ * changed?" (a new Nodzo call, someone else's save). Only if yes, the open list is
+ * re-loaded quietly. Same rules as above: visible tab, no window open, nobody typing.
+ */
+var LAST_VER=null, VER_BUSY=false;
+setInterval(function(){
+  if(!B||document.hidden||VER_BUSY) return;
+  VER_BUSY=true;
+  quietCheck(function(r){
+    VER_BUSY=false;
+    var changed=LAST_VER!==null&&r.v!==LAST_VER; LAST_VER=r.v;
+    if(!changed||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
+    var a=document.activeElement; if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.id!=='efQ') { LAST_VER=null; return; }   // try again next time
+    if(PAGE==='enq') api('getEnquiries',[],function(x){ keep('enq',x.rows); if(PAGE==='enq') drawEnq(); },null,true);
+    else if(PAGE==='tasks') api('getTasks',[],function(x){ TASKS=x; lsSet('d_tasks',x); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
+    else refreshTaskCount();
+  });
+},10000);
+/** The 10-second check: completely silent (no pop-ups if the internet blinks), gives up after 8 s. */
+function quietCheck(onOk){
+  var ctrl=('AbortController' in window)?new AbortController():null, stop=setTimeout(function(){ if(ctrl) ctrl.abort(); },8000);
+  fetch('/api/listVersion',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-FMS':'1'},body:'{"args":[]}',signal:ctrl?ctrl.signal:undefined})
+    .then(function(r){ return r.json(); })
+    .then(function(r){ clearTimeout(stop); if(r&&r.success) onOk(r); else VER_BUSY=false; })
+    .catch(function(){ clearTimeout(stop); VER_BUSY=false; });
+}
+
 // start once every screen file is loaded
 document.addEventListener('DOMContentLoaded',boot);
