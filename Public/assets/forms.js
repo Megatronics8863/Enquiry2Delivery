@@ -11,7 +11,7 @@ function itemRowHtml(it){
   it=it||{product:'',qty:1,amount:'',notes:''};
   return '<tr><td class="sl"></td><td><input class="ip" list="prodList" maxlength="200" value="'+esc(it.product)+'" placeholder="Product name" style="width:100%;min-width:200px" oninput="itemStock(this)"></td>'+
     '<td><input class="iq n" type="number" min="0" step="any" value="'+esc(it.qty)+'"></td><td><input class="ia" type="number" min="0" step="any" value="'+esc(it.amount)+'" style="width:110px"></td>'+
-    '<td class="it r nowrap"><b></b></td><td class="is">'+stockBadge(it.product)+'</td><td><input class="in" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes"></td>'+
+    '<td class="it r nowrap"><b></b></td><td class="is">'+stockBadge(it.product)+'</td><td><input class="in'+(String(it.notes||'').indexOf('🤖')===0?' ainote':'')+'" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes" title="'+(String(it.notes||'').indexOf('🤖')===0?'Added by the app from the call summary: check product &amp; qty, then clear this note':'')+'"></td>'+
     '<td><button type="button" class="btn r s" onclick="this.closest(\'tr\').remove();renum()">✕</button></td></tr>';
 }
 /** Total = Qty × Amount for every line, and the grand total under the table. */
