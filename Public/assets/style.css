@@ -70,6 +70,7 @@ td input.n{width:70px} td input.d{width:140px}
 .bd{display:inline-block;border-radius:99px;padding:2px 9px;font-size:11.5px;font-weight:700;white-space:nowrap}
 .bd.stock{background:#dcfce7;color:#166534;border:1px solid #bbf7d0;border-radius:5px}
 .bd.nostock{background:#fee2e2;color:#991b1b;border-radius:5px}
+.bd.ai{background:#ede9fe;color:#5b21b6} input.ainote{background:#f5f3ff;border-color:#a78bfa;color:#5b21b6}
 .bd.ok{background:#dcfce7;color:#166534} .bd.wn{background:#fef3c7;color:#92400e} .bd.bad{background:#fee2e2;color:#991b1b}
 .bd.info{background:#dbeafe;color:#1e40af} .bd.pu{background:#ede9fe;color:#5b21b6} .bd.gr{background:#f1f5f9;color:#475569}
 .prio-High{color:var(--bad);font-weight:700;font-size:12px} .prio-Medium{color:var(--wn);font-weight:700;font-size:12px} .prio-Low{color:var(--mu);font-size:12px}
