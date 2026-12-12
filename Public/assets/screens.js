@@ -101,12 +101,22 @@ $('newEnqBtn').onclick=function(){ openEnquiryForm(null); };
 
 var TITLES={dash:'Dashboard',tasks:'My Tasks',enq:'Enquiry List',Regular:'Regular Orders',Package:'Package Orders',acc:'Accounts',sales:'Sales Data',report:'Daily Report',setup:'Setup'};
 function go(p,arg){
+  if(p!=='setup') PIN='';            // leaving Setup locks it: the Admin PIN must be typed again next time
   PAGE=p; SHOW=150; $('here').textContent=TITLES[p]||'';
   document.querySelectorAll('#drawer button').forEach(function(b){ b.classList.toggle('on',b.getAttribute('data-p')===p); });
   if(!B){ $('app').innerHTML='<div class="card muted">Loading…</div>'; return; }
   window.scrollTo(0,0);
   ({dash:pgDash,tasks:pgTasks,enq:pgEnq,Regular:pgOrders,Package:pgOrders,acc:pgAcc,sales:pgSales,report:pgReport,setup:pgSetup}[p]||pgDash)(p,arg);
 }
+/**
+ * Setup locks itself after 10 minutes with no click or key press,
+ * so an unlocked Setup is never left open on a shop computer.
+ */
+var PIN_LAST=Date.now();
+['click','keydown'].forEach(function(ev){ document.addEventListener(ev,function(){ PIN_LAST=Date.now(); },true); });
+setInterval(function(){
+  if(PIN&&Date.now()-PIN_LAST>10*60000){ PIN=''; if(PAGE==='setup'){ closeModal(); pgSetup(); } toast('🔒 Setup locked (10 minutes not used) — enter the Admin PIN again','info'); }
+},30000);
 /** After any save: reload the page data. */
 function reload(){ go(PAGE); refreshTaskCount(); }
 function signOut(){
@@ -303,8 +313,8 @@ function pgEnq(){
     '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date — shows enquiries made OR called on this day">'+
     '<select id="efO" onchange="efSet()" title="Order of the list"><option value="">Latest call first</option><option value="enq"'+(EF.o==='enq'?' selected':'')+'>Enquiry date (newest first)</option></select>'+
     '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
-    '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date &amp; Time</th><th>Customer</th><th>Phone</th><th class="hide-m">Place</th><th class="hide-m">Platform</th><th class="hide-m">Staff</th>'+
-    '<th style="min-width:230px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="13" class="muted">Loading…</td></tr></tbody></table></div>'+
+    '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date &amp; Time</th><th>Customer</th><th>Phone</th><th class="hide-m">Platform</th><th class="hide-m" style="min-width:105px">Staff</th>'+
+    '<th style="min-width:200px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="12" class="muted">Loading…</td></tr></tbody></table></div>'+
     '<div id="enqMore"></div></div>';
   var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
   if(kept('enq')) drawEnq();
@@ -327,7 +337,7 @@ function drawEnq(){
   if(EF.o==='enq') rows=rows.slice().sort(function(a,b){ return ((b.atMs||0)-(a.atMs||0))||(a.enqNo<b.enqNo?1:-1); });
   else rows=rows.slice().sort(function(a,b){ return ((b.lastMs||0)-(a.lastMs||0))||(a.enqNo<b.enqNo?1:-1); });
   var part=rows.slice(0,SHOW);
-  $('enqBody').innerHTML=part.length?part.map(enqRow).join(''):'<tr><td colspan="13" class="muted">No enquiries</td></tr>';
+  $('enqBody').innerHTML=part.length?part.map(enqRow).join(''):'<tr><td colspan="12" class="muted">No enquiries</td></tr>';
   $('enqMore').innerHTML=rows.length>SHOW?'<div class="c" style="margin-top:10px"><button class="btn l" onclick="SHOW+=300;drawEnq()">Show more ('+(rows.length-SHOW)+' more)</button></div>':'<div class="small muted" style="margin-top:6px">'+rows.length+' enquiries</div>';
 }
 function enqRow(e){
@@ -337,8 +347,8 @@ function enqRow(e){
     '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
   return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+(e.time?'<div class="small muted">🕒 '+esc(e.time)+'</div>':'')+'</td>'+
     '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+(e.fromNodzo?'<div class="small muted">📞 from Nodzo</div>':'')+'</td>'+
-    '<td>'+esc(e.phone)+callBadge(e)+'</td>'+
-    '<td class="hide-m">'+esc(e.place)+'</td><td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m">'+esc(e.staff)+'</td><td>'+items+'</td>'+
+    '<td><span class="nowrap">'+esc(e.phone)+'</span>'+callBadge(e)+'</td>'+
+    '<td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m nowrap">'+esc(e.staff)+'</td><td>'+items+'</td>'+
     '<td>'+(e.quoteState==='sent'?'<button class="btn g s" onclick="openQuote('+jsq(e.enqNo)+')">✅ Quoted</button>':
              e.quoteNo?'<button class="btn o s" onclick="openQuote('+jsq(e.enqNo)+')" title="Saved, not marked Sent yet">📝 Saved draft</button>':
              '<button class="btn q s" onclick="openQuote('+jsq(e.enqNo)+')">📄 Quote</button>')+'</td>'+
