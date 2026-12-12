@@ -175,12 +175,13 @@ function openQuote(no){
     var tpl=B.templates.length?'<select id="qTpl" onchange="applyTpl(this.value)"><option value="">📋 Standard quotation (template)…</option>'+B.templates.map(function(t){ return '<option value="'+t.id+'">'+esc(t.name)+'</option>'; }).join('')+'</select>':'';
     openModal('<div class="mh"><h2>📄 Quotation — '+esc(r.enq.enqNo)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
       (r.lastQuote?'<div class="alert info">Last saved: <b>'+esc(r.lastQuote.quoteNo)+'</b> ('+rs(r.lastQuote.total)+', '+esc(r.lastQuote.at)+'). Saving again makes a new quotation number.</div>':'')+
-      '<div class="bar">'+tpl+'<span class="sp"></span><button class="btn g" id="qSave">💾 Save</button><button class="btn p" onclick="printQuote()">🖨 Save as PDF</button><button class="btn w" onclick="quoteWa()">💬 WhatsApp</button></div>'+
+      '<div class="bar">'+tpl+'<span class="sp"></span><button class="btn g" id="qSave">💾 Save</button><button class="btn p" onclick="printQuote()">🖨 Save as PDF</button><button class="btn w" onclick="quoteWa()">💬 WhatsApp</button><button class="btn" id="qSent"></button></div>'+
+      '<div id="qState" style="margin:6px 0"></div>'+
       '<div class="qbox" id="qBox"><div class="co">'+esc(s.company_name)+'</div><div class="addr">'+esc(s.company_address)+'</div>'+
       '<div class="meta"><b>GSTIN: '+esc(s.company_gstin)+'</b><b>MOB: '+esc(s.company_mobile)+'</b></div><div class="qt">QUOTATION</div>'+
       '<div class="to"><div><b>TO:</b><br><b>NAME:</b> '+esc(r.enq.customer)+'<br><b>ADDRESS:</b> '+esc(r.enq.place)+'<br><b>PHONE NO:</b> '+esc(r.enq.phone)+'</div>'+
       '<div><b>QUOTE#:</b> <span id="qNo">'+esc(r.lastQuote?r.lastQuote.quoteNo:'— (not saved)')+'</span><br><b>DATE:</b> <span id="qDate">'+esc(B.today)+'</span><br><b>ENQ#:</b> '+esc(r.enq.enqNo)+
-        ' &nbsp; <b>SALES HEAD:</b> <select id="qHead" class="qhead">'+opts(staffNames(),(r.lastQuote&&r.lastQuote.salesHead)||r.enq.staff,'—')+'</select></div></div>'+
+        '<br><b>SALES HEAD:</b> <select id="qHead" class="qhead">'+opts(staffNames(),(r.lastQuote&&r.lastQuote.salesHead)||r.enq.staff,'—')+'</select></div></div>'+
       '<p>Dear Sir / Madam, Mentioned below are the prices for requested goods.</p>'+
       '<table class="qedit"><thead><tr><th>SL.NO</th><th>PARTICULARS</th><th>QTY</th><th>GST Rate</th><th>Rate</th><th>Net Value</th><th class="noprint"></th></tr></thead><tbody id="qBody"></tbody>'+
       '<tfoot><tr><td colspan="5" class="r"><b>TOTAL</b></td><td class="r"><b id="qTot"></b></td><td class="noprint"></td></tr></tfoot></table>'+
@@ -189,10 +190,24 @@ function openQuote(no){
       '<div class="bank"><b>BANK DETAILS:</b> (Cheque or Demand Draft to be issued in the name of '+esc(s.company_name)+')\n'+esc(s.bank_details)+'</div>'+
       '<div class="sign">FOR '+esc(s.company_name)+'<br><br><br>(AUTHORISED SIGNATURE)</div></div>','md');
     (r.items||[]).forEach(qAdd); if(!(r.items||[]).length) qAdd();
+    qShowState(r.lastQuote?(r.lastQuote.sent?'sent':'draft'):'',r.lastQuote&&r.lastQuote.sentAt);
     $('qSave').onclick=function(){
-      api('saveQuotation',[r.enq.enqNo,qItems(),me(),$('qHead').value],function(x){ $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
+      api('saveQuotation',[r.enq.enqNo,qItems(),me(),$('qHead').value],function(x){ $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; qShowState('draft'); if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
+    };
+    // ✅ Sent: the saved quotation went to the customer → green "Quoted" in the Enquiry List
+    $('qSent').onclick=function(){
+      if(QD.state==='') return toast('Save the quotation first, then press Sent','err');
+      api('markQuoteSent',[r.enq.enqNo,me()],function(x){ qShowState('sent',x.sentAt); if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
     };
   },null,true);
+}
+/** Shows the quotation's state: '' (not saved) · 'draft' (saved, orange) · 'sent' (green). */
+function qShowState(st,at){
+  QD.state=st; var b=$('qSent'), box=$('qState'); if(!b) return;
+  b.className='btn '+(st==='sent'?'g':'o'); b.innerHTML=st==='sent'?'✔ Sent':'✅ Sent';
+  box.innerHTML=st==='sent'?'<span class="bd ok">✅ Quoted — sent to customer'+(at?' · '+esc(at):'')+'</span>':
+                st==='draft'?'<span class="bd wn">📝 Saved draft — press ✅ Sent after sending it to the customer</span>':
+                '<span class="small muted">Not saved yet — press 💾 Save first.</span>';
 }
 function qAdd(it){
   it=it||{product:'',qty:1,gst:18,rate:''};
