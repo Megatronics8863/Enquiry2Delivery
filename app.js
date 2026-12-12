@@ -232,7 +232,9 @@ function getEnquiries() {
     const [b, sm, qE, qI, qQ, qF, qW, qO, qT] = await Promise.all([base(db), stockMap(db),
       db.query('select * from mgx.enquiries order by created_at desc, enq_no desc'),
       db.query('select enq_no, product, qty, amount, notes from mgx.enquiry_items where active order by enq_no, sl'),
-      db.query('select enq_no, max(quote_no) q from mgx.quotations group by enq_no'),
+      db.query(`select q.enq_no, max(q.quote_no) q, max(q.created_at) last_at,
+                       (select max(ev.ts) from mgx.events ev where ev.ref_no=q.enq_no and ev.kind='QUOTE_SENT') sent_at
+                from mgx.quotations q group by q.enq_no`),
       db.query("select ref_no, count(*) n, max(ts) last from mgx.followups where kind='ENQ' group by ref_no"),
       db.query("select ref_no, count(*) n from mgx.wa_log where kind in ('CUST_WA','QUOTE_WA') group by ref_no"),
       db.query('select enq_no, order_no from mgx.orders order by order_no'),
@@ -246,7 +248,9 @@ function getEnquiries() {
                           last: L.fmtTs(lm), lastMs: lm, lastTime: time12(lm), days: (r.days || []).slice(0, 400) }; });
     const enqs = qE.rows;
     const items = {}; qI.rows.forEach((r) => { (items[r.enq_no] = items[r.enq_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }); });
-    const quoted = {}; qQ.rows.forEach((r) => { quoted[r.enq_no] = r.q; });
+    // quote state: 'sent' (green Quoted) when Sent was pressed after the latest save, else 'draft' (orange)
+    const quoted = {}, qState = {};
+    qQ.rows.forEach((r) => { quoted[r.enq_no] = r.q; qState[r.enq_no] = r.sent_at && L.toMs(r.sent_at) >= L.toMs(r.last_at) ? 'sent' : 'draft'; });
     const fu = {}; qF.rows.forEach((r) => { fu[r.ref_no] = { n: Number(r.n), last: L.fmtTs(L.toMs(r.last)) }; });
     const wa = {}; qW.rows.forEach((r) => { wa[r.ref_no] = Number(r.n); });
     const orders = {}; qO.rows.forEach((r) => { (orders[r.enq_no] = orders[r.enq_no] || []).push(r.order_no); });
@@ -262,7 +266,7 @@ function getEnquiries() {
       lastMs: Math.max(atMs || 0, (c && c.lastMs) || 0),
       customer: r.customer, phone: r.phone, place: r.place, platform: r.platform,
       staff: r.staff, priority: r.priority, notes: r.notes, addedBy: r.added_by, status: r.status, lostReason: r.lost_reason,
-      items: items[r.enq_no] || [], quoteNo: quoted[r.enq_no] || '', followups: fu[r.enq_no] || { n: 0, last: '' },
+      items: items[r.enq_no] || [], quoteNo: quoted[r.enq_no] || '', quoteState: qState[r.enq_no] || '', followups: fu[r.enq_no] || { n: 0, last: '' },
       waCount: wa[r.enq_no] || 0, orders: orders[r.enq_no] || [], task: task[r.enq_no] || null,
       calls: c || null, callTask: callTask[r.enq_no] || null, fromNodzo: r.created_by === 'Nodzo'
     }; });
@@ -414,11 +418,13 @@ function getQuoteData(ctx, enqNo) {
     const e = qE.rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
     const last = qL.rows[0];
+    const sent = last ? await quoteSentAt(db, enqNo, last.created_at) : null;
     const items = qI.rows
       .map((r) => ({ product: r.product, qty: Number(r.qty), rate: Number(r.amount), gst: 18, notes: r.notes, stock: stockOf(sm, r.product) }));
     return { success: true, enq: { enqNo: e.enq_no, customer: e.customer, phone: e.phone, place: e.place, status: e.status, staff: e.staff },
              items: last ? last.items : items,
-             lastQuote: last ? { quoteNo: last.quote_no, total: Number(last.total), at: L.fmtDate(L.toMs(last.created_at)), salesHead: last.sales_head } : null };
+             lastQuote: last ? { quoteNo: last.quote_no, total: Number(last.total), at: L.fmtDate(L.toMs(last.created_at)), salesHead: last.sales_head,
+                                       sent: !!sent, sentAt: sent ? L.fmtTs(L.toMs(sent)) : '' } : null };
   });
 }
 function saveQuotation(ctx, enqNo, items, user, salesHead) {
@@ -436,14 +442,44 @@ function saveQuotation(ctx, enqNo, items, user, salesHead) {
     const total = L.money(lines.reduce((t, i) => t + i.net, 0));
     const quoteNo = await nextNo(db, b.st, 'QT');
     await db.query('insert into mgx.quotations(quote_no, enq_no, items, total, created_by, sales_head) values ($1,$2,$3,$4,$5,$6)', [quoteNo, enqNo, JSON.stringify(lines), total, user, head]);
+    // Saved = DRAFT (orange in the list). Status changes to "Quotation Sent" only with the ✅ Sent button.
+    await E.event(db, enqNo, 'QUOTE', user);
+    const wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
+    await L.log(db, ctx, 'QUOTATION', quoteNo + ' | ' + enqNo + ' | Rs ' + total, user);
+    return { success: true, quoteNo, total, salesHead: head, date: L.fmtDate(L.nowMs()), message: 'Quotation ' + quoteNo + ' saved as draft (₹' + total + '). Press ✅ Sent after sending it to the customer.', wa };
+  });
+}
+
+/** Time the LATEST quotation was marked Sent (a Sent before a newer save does not count), or null. */
+async function quoteSentAt(db, enqNo, lastQuoteAt) {
+  const r = await db.query("select max(ts) t from mgx.events where ref_no=$1 and kind='QUOTE_SENT' and ts >= $2", [enqNo, lastQuoteAt]);
+  return r.rows[0] && r.rows[0].t ? r.rows[0].t : null;
+}
+
+/**
+ * ✅ Sent button in the Quotation: the latest saved quotation was sent to the customer.
+ * → green "Quoted" in the list, status Enquiry → Quotation Sent, FMS step "Send quotation" done.
+ */
+function markQuoteSent(ctx, enqNo, user) {
+  return save(async (db) => {
+    const b = await base(db);
+    const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
+    enqNo = txt(enqNo, 30).toUpperCase();
+    const e = (await db.query('select * from mgx.enquiries where enq_no=$1 for update', [enqNo])).rows[0];
+    if (!e) return fail('Enquiry ' + enqNo + ' not found.');
+    if (e.status === 'Lost Customer') return fail(enqNo + ' is marked Lost. Change the status first.');
+    const q = (await db.query('select quote_no, created_at from mgx.quotations where enq_no=$1 order by id desc limit 1', [enqNo])).rows[0];
+    if (!q) return fail('Save the quotation first, then press Sent.');
+    const was = await quoteSentAt(db, enqNo, q.created_at);
+    if (was) return { success: true, quoteNo: q.quote_no, sentAt: L.fmtTs(L.toMs(was)), message: 'Quotation ' + q.quote_no + ' was already marked Sent (' + L.fmtTs(L.toMs(was)) + ').' };
     if (e.status === 'Enquiry') {
       await db.query("update mgx.enquiries set status='Quotation Sent', updated_at=now(), updated_by=$2 where enq_no=$1", [enqNo, user]);
       await L.hist(db, enqNo, 'status', e.status, 'Quotation Sent', user);
     }
-    await E.event(db, enqNo, 'QUOTE', user);
+    await E.event(db, enqNo, 'QUOTE_SENT', user);
     const wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
-    await L.log(db, ctx, 'QUOTATION', quoteNo + ' | ' + enqNo + ' | Rs ' + total, user);
-    return { success: true, quoteNo, total, salesHead: head, date: L.fmtDate(L.nowMs()), message: 'Quotation ' + quoteNo + ' saved (₹' + total + ').', wa };
+    await L.log(db, ctx, 'QUOTE_SENT', q.quote_no + ' | ' + enqNo, user);
+    return { success: true, quoteNo: q.quote_no, sentAt: L.fmtTs(L.nowMs()), message: 'Quotation ' + q.quote_no + ' marked Sent ✅', wa };
   });
 }
 
@@ -1273,6 +1309,12 @@ async function seed() {
   return withTx(async (db) => {
     // v3.1: Sales Head on quotations (added safely, nothing removed)
     await db.query("alter table mgx.quotations add column if not exists sales_head text not null default ''");
+    // v3.5: quotations saved before the ✅ Sent button existed stay "Quoted" (green): one QUOTE_SENT action each, once
+    const qs = await db.query("select value from mgx.settings where key='quote_sent_init'");
+    if (!qs.rowCount) {
+      await db.query(`insert into mgx.events(ref_no, kind, done_by) select distinct enq_no, 'QUOTE_SENT', 'Update (old quotation)' from mgx.quotations`);
+      await db.query("insert into mgx.settings(key, value, updated_by) values ('quote_sent_init', 'done', 'Update') on conflict (key) do nothing");
+    }
     // v3.4: renamed staff — old name → new name (history rows keep the old name; screens show the new one)
     await db.query(`create table if not exists mgx.staff_alias (old_name text primary key, new_name text not null,
                     renamed_at timestamptz not null default now(), renamed_by text not null default '')`);
@@ -1304,7 +1346,7 @@ async function seed() {
 const API = {
   getBoot, getProducts, refreshStock: (ctx, user) => refreshStock(ctx, user),
   saveEnquiry, updateEnquiry, getEnquiries: () => getEnquiries(), getEnquiry, customerHistory, setEnquiryStatus, saveFollowUp, getFollowUps,
-  getQuoteData, saveQuotation,
+  getQuoteData, saveQuotation, markQuoteSent,
   createOrder, getOrders, updateOrderItem, markStockChecked, updateOrder, editOrderItems, getOrder,
   getAccounts: () => getAccounts(), addPayment, getSales: () => getSales(), saveCrmFollowUp,
   logWa, getTasks: () => getTasks(), markTaskDone, taskReminder,
