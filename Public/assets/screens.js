@@ -332,7 +332,7 @@ function drawEnq(){
 }
 function enqRow(e){
   var closed=['Ordered','Delivered','Lost Customer'].indexOf(e.status)>=0;
-  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+'</div>'; }).join('');
+  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+aiTag(i)+'</div>'; }).join('');
   var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
     '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
   return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+(e.time?'<div class="small muted">🕒 '+esc(e.time)+'</div>':'')+'</td>'+
@@ -346,6 +346,8 @@ function enqRow(e){
     '<td><button class="btn w s" onclick="custWa('+jsq(e.enqNo)+')">💬 WA</button></td><td>'+status+'</td>'+
     '<td>'+(e.status==='Lost Customer'?'':'<button class="btn v s" onclick="orderPick('+jsq(e.enqNo)+')">📦 Order</button>')+'</td></tr>';
 }
+/** Purple "🤖 check" on items the app took from the Nodzo call summary (until staff clear the note in Edit). */
+function aiTag(i){ return i.notes&&String(i.notes).indexOf('🤖')===0?' <span class="bd ai" title="'+esc(i.notes)+' — open the enquiry, Edit, check product & qty, then clear this note">🤖 check</span>':''; }
 /** "📞 6 calls · 3 missed" under the phone, plus the call-back task if a missed call is waiting. */
 function callBadge(e){
   var c=e.calls; if(!c) return '';
