@@ -44,7 +44,7 @@ const NUMBERS = {
 // BASE   = settings / staff / holidays / FMS steps (change only in Setup)
 // STOCK  = product stock map (changes only on IMS refresh / product save)
 let CACHE = {}, BASE = null, STOCK = null;
-// VER changes on every save / new call → open screens see the change within ~10 s (listVersion)
+// VER changes on every save / new call → open screens see the change within ~3 s (listVersion)
 let VER = Date.now();
 const bump = () => { CACHE = {}; VER++; };
 const clearSetup = () => { BASE = null; STOCK = null; CACHE = {}; VER++; };
@@ -238,9 +238,12 @@ function getEnquiries() {
       db.query('select enq_no, order_no from mgx.orders order by order_no'),
       db.query("select * from mgx.tasks where flow in ('ENQ','CALL') and status='Pending' order by flow desc")]);
     const qC = await db.query(`select enq_no, count(*) n, count(*) filter (where direction='missed') missed, count(*) filter (where direction='inbound') incoming,
-                                      count(*) filter (where direction='outbound') outgoing, count(*) filter (where direction='no_answer') noans, max(call_at) last
+                                      count(*) filter (where direction='outbound') outgoing, count(*) filter (where direction='no_answer') noans, max(call_at) last,
+                                      array_agg(distinct to_char(call_at at time zone 'Asia/Kolkata', 'DD-MM-YYYY')) days
                                from mgx.calls group by enq_no`);
-    const calls = {}; qC.rows.forEach((r) => { calls[r.enq_no] = { n: Number(r.n), missed: Number(r.missed), incoming: Number(r.incoming), outgoing: Number(r.outgoing), noAnswer: Number(r.noans), last: L.fmtTs(L.toMs(r.last)) }; });
+    const calls = {}; qC.rows.forEach((r) => { const lm = L.toMs(r.last);
+      calls[r.enq_no] = { n: Number(r.n), missed: Number(r.missed), incoming: Number(r.incoming), outgoing: Number(r.outgoing), noAnswer: Number(r.noans),
+                          last: L.fmtTs(lm), lastMs: lm, lastTime: time12(lm), days: (r.days || []).slice(0, 400) }; });
     const enqs = qE.rows;
     const items = {}; qI.rows.forEach((r) => { (items[r.enq_no] = items[r.enq_no] || []).push({ product: r.product, qty: Number(r.qty), amount: Number(r.amount), notes: r.notes, stock: stockOf(sm, r.product) }); });
     const quoted = {}; qQ.rows.forEach((r) => { quoted[r.enq_no] = r.q; });
@@ -249,15 +252,32 @@ function getEnquiries() {
     const orders = {}; qO.rows.forEach((r) => { (orders[r.enq_no] = orders[r.enq_no] || []).push(r.order_no); });
     const task = {}, callTask = {};
     qT.rows.forEach((r) => { if (r.flow === 'CALL') callTask[r.ref_no] = E.taskOut(b, r); else task[r.ref_no] = E.taskOut(b, r); });
-    const rows = enqs.map((r) => ({
-      enqNo: r.enq_no, date: L.ymdToDmy(r.enq_date), customer: r.customer, phone: r.phone, place: r.place, platform: r.platform,
+    const rows = enqs.map((r) => {
+      const atMs = L.toMs(r.created_at), c = calls[r.enq_no];
+      return {
+      enqNo: r.enq_no, date: L.ymdToDmy(r.enq_date),
+      // enquiry time (Nodzo: time of the FIRST call; typed: time saved; old sheet: its time if it had one)
+      time: time12(atMs), atMs,
+      // latest activity = newest of enquiry time and last call → "Latest call first" order
+      lastMs: Math.max(atMs || 0, (c && c.lastMs) || 0),
+      customer: r.customer, phone: r.phone, place: r.place, platform: r.platform,
       staff: r.staff, priority: r.priority, notes: r.notes, addedBy: r.added_by, status: r.status, lostReason: r.lost_reason,
       items: items[r.enq_no] || [], quoteNo: quoted[r.enq_no] || '', followups: fu[r.enq_no] || { n: 0, last: '' },
       waCount: wa[r.enq_no] || 0, orders: orders[r.enq_no] || [], task: task[r.enq_no] || null,
-      calls: calls[r.enq_no] || null, callTask: callTask[r.enq_no] || null, fromNodzo: r.created_by === 'Nodzo'
-    }));
+      calls: c || null, callTask: callTask[r.enq_no] || null, fromNodzo: r.created_by === 'Nodzo'
+    }; });
+    rows.sort((a, b) => (b.lastMs - a.lastMs) || (a.enqNo < b.enqNo ? 1 : -1));     // newest call / enquiry on top
     return { success: true, rows };
   }));
+}
+
+/** epoch ms → "01:05 PM" (IST). '' when there is no real time (old-sheet rows saved at 00:00). */
+function time12(ms) {
+  if (ms == null || isNaN(ms)) return '';
+  const t = L.fmtTs(ms).slice(11);                     // "HH:mm" in IST
+  if (t === '00:00') return '';
+  let h = Number(t.slice(0, 2)); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  return String(h).padStart(2, '0') + ':' + t.slice(3) + ' ' + ap;
 }
 
 /** One enquiry with everything: items, quotations, follow-ups, orders, FMS timeline, change history. */
