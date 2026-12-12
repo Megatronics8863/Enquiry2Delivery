@@ -36,7 +36,8 @@ const L = require('./lib');
 const E = require('./engine');
 const IMS = require('./ims');
 const { oldDate } = require('./import');      // understands 23/11/2026, 10:35:47 · 23-Nov-2026 · 07:20 PM …
-const { withTx, withRead } = require('./db');
+const { withTx, withRead, query } = require('./db');
+const AI = require('./aiitems');                 // 🤖 products named in the Nodzo AI summary
 
 const DIR_LABEL = { missed: 'Missed', inbound: 'Incoming', outbound: 'Outgoing', no_answer: 'No answer' };
 
@@ -211,6 +212,11 @@ async function syncCalls(ctx, user, fetchFn, given) {
     const platforms = L.listOf(st.platforms);
     const platform = platforms.indexOf(st.nz_platform) >= 0 ? st.nz_platform : (platforms.indexOf('Phone') >= 0 ? 'Phone' : platforms[0] || 'Phone');
     const newDays = Math.max(0, parseInt(st.nz_new_days, 10) || 30) * 864e5;
+    // product list for "🤖 products from the call summary" (read once; a failure only switches this extra off)
+    let ai = [];
+    if (fresh.some((c) => c.summary)) {
+      try { ai = AI.prepare((await query('select name from mgx.products where active')).rows); } catch (e) { ai = []; }
+    }
     // group by phone (each phone = one customer), oldest first caller first
     const byPhone = {};
     fresh.forEach((c) => { (byPhone[c.phone] = byPhone[c.phone] || []).push(c); });
@@ -219,7 +225,7 @@ async function syncCalls(ctx, user, fetchFn, given) {
     // 4) one short save per batch
     for (let k = 0; k < phones.length; k += BATCH) {
       const part = phones.slice(k, k + BATCH);
-      const r = await withTx((db) => saveBatch(db, ctx, b, part, byPhone, { since, platform, newDays, staffNames }, counters), true);
+      const r = await withTx((db) => saveBatch(db, ctx, b, part, byPhone, { since, platform, newDays, staffNames, ai }, counters), true);
       if (!r.success) {
         const msg = 'Stopped after ' + counters.calls + ' calls (' + counters.newEnq + ' new enquiries): ' + r.error + ' — press "Read calls now" to continue.';
         await note(msg);
@@ -230,7 +236,7 @@ async function syncCalls(ctx, user, fetchFn, given) {
     const started = await ensureFms(ctx, b, counters);
     const msg = counters.calls + ' new calls ' + (given ? 'received by instant link' : 'read') + ' at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
                 counters.toExisting + ' calls added to existing enquiries (same phone), ' +
-                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back' + (started ? ', Enquiry FMS started for ' + started + ' older enquiries' : '') +
+                counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back' + (counters.aiItems ? ', 🤖 ' + counters.aiItems + ' products from call summaries' : '') + (started ? ', Enquiry FMS started for ' + started + ' older enquiries' : '') +
                 newest + skipText(list, ignored);
     await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, user || 'System'); await L.log(db, ctx, 'NODZO_SYNC', msg, user || 'System'); return { success: true }; }, true);
     return { success: true, message: msg, counters };
@@ -334,6 +340,8 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
                        status text, type text, ai text, lead text, sentiment text, summary text, enq text)
                   on conflict (call_id) do nothing`, [JSON.stringify(rows)]);
   counters.calls += rows.length;
+  // 🤖 products named in the call's AI summary → added to the enquiry for staff to check (append only)
+  if (o.ai && o.ai.length) await addAiItems(db, ctx, phones, byPhone, enqOf, o.ai, counters);
   // FMS — only for calls after the sheet was connected (live calls); history makes no tasks
   for (const phone of phones) {
     const e = enqOf[phone];
@@ -363,6 +371,51 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
   }
   return { success: true };
 }
+/**
+ * Products from the Nodzo AI summary → enquiry items marked "🤖 from call … — check".
+ *  • only open enquiries (Enquiry / Quotation Sent)
+ *  • only IMS / product-list names; a product the enquiry already has (or ever had) is never added again
+ *  • never changes or removes an existing item
+ */
+async function addAiItems(db, ctx, phones, byPhone, enqOf, prepared, counters) {
+  const want = {};                                         // enq_no → [{product, qty, ms}]
+  for (const phone of phones) {
+    const e = enqOf[phone];
+    if (!e || ['Enquiry', 'Quotation Sent'].indexOf(e.status) < 0) continue;
+    for (const c of byPhone[phone]) {
+      if (!c.summary) continue;
+      AI.findItems(c.summary, prepared).forEach((it) => { (want[e.enq_no] = want[e.enq_no] || []).push(Object.assign({ ms: c.ms }, it)); });
+    }
+  }
+  const enqs = Object.keys(want);
+  if (!enqs.length) return;
+  const have = {}, maxSl = {};                             // what each enquiry already has — one trip
+  (await db.query('select enq_no, lower(product) p, sl from mgx.enquiry_items where enq_no = any($1::text[])', [enqs])).rows.forEach((r) => {
+    (have[r.enq_no] = have[r.enq_no] || {})[r.p] = 1; maxSl[r.enq_no] = Math.max(maxSl[r.enq_no] || 0, Number(r.sl) || 0);
+  });
+  const ins = [], logs = [];
+  for (const enqNo of enqs) {
+    const seen = have[enqNo] || {};
+    let sl = maxSl[enqNo] || 0;
+    const added = [];
+    for (const it of want[enqNo]) {
+      const key = it.product.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = 1;
+      ins.push({ enq_no: enqNo, sl: ++sl, product: it.product, qty: it.qty, notes: '🤖 from call ' + L.fmtTs(it.ms) + ' — check' });
+      added.push(it.product + ' x ' + it.qty);
+    }
+    if (added.length) logs.push({ enq_no: enqNo, details: enqNo + ' | ' + added.join(', ') });
+  }
+  if (!ins.length) return;
+  await db.query(`insert into mgx.enquiry_items(enq_no, sl, product, qty, amount, notes)
+                  select x.enq_no, x.sl, x.product, x.qty, 0, x.notes from jsonb_to_recordset($1::jsonb) as x(enq_no text, sl int, product text, qty numeric, notes text)`, [JSON.stringify(ins)]);
+  await db.query(`insert into mgx.action_log(action, details, user_name, ip, device)
+                  select 'AI_ITEMS', x.details, 'Nodzo AI', $2, $3 from jsonb_to_recordset($1::jsonb) as x(enq_no text, details text)`,
+    [JSON.stringify(logs), (ctx && ctx.ip) || '', (ctx && ctx.device) || '']);
+  counters.aiItems = (counters.aiItems || 0) + ins.length;
+}
+
 /** Next free enquiry number (as a number). */
 async function nextEnqN(db, st) {
   const r = await db.query("select coalesce(max(substring(enq_no from '(\\d+)$')::bigint),0) m from mgx.enquiries where enq_no like 'ENQ%'");
