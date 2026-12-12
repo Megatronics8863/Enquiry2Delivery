@@ -136,7 +136,9 @@ function taskChip(t,fallback){
 //  WHATSAPP: send the next person their task (one tap)
 // ═══════════════════════════════════════════════════════════════════
 function askWa(list){
-  list=(list||[]).filter(function(w){ return w&&w.who; });
+  // No task pop-ups at any stage — except tasks for the Purchase Manager (WhatsApp = "Purchase Manager WhatsApp" in Setup)
+  var pm=String(B.settings.pm_whatsapp||'').replace(/\D/g,'').slice(-10);
+  list=(list||[]).filter(function(w){ return w&&w.who&&pm&&String(w.phone||'').replace(/\D/g,'').slice(-10)===pm; });
   if(!list.length||B.settings.ask_wa_next==='No') return;
   var w=list.shift();
   if(w.who===me()&&!list.length) return;            // my own next task — no message needed
@@ -337,7 +339,9 @@ function enqRow(e){
     '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+(e.fromNodzo?'<div class="small muted">📞 from Nodzo</div>':'')+'</td>'+
     '<td>'+esc(e.phone)+callBadge(e)+'</td>'+
     '<td class="hide-m">'+esc(e.place)+'</td><td class="hide-m">'+esc(e.platform)+'</td><td class="hide-m">'+esc(e.staff)+'</td><td>'+items+'</td>'+
-    '<td>'+(e.quoteNo?'<button class="btn g s" onclick="openQuote('+jsq(e.enqNo)+')">✅ Quoted</button>':'<button class="btn q s" onclick="openQuote('+jsq(e.enqNo)+')">📄 Quote</button>')+'</td>'+
+    '<td>'+(e.quoteState==='sent'?'<button class="btn g s" onclick="openQuote('+jsq(e.enqNo)+')">✅ Quoted</button>':
+             e.quoteNo?'<button class="btn o s" onclick="openQuote('+jsq(e.enqNo)+')" title="Saved, not marked Sent yet">📝 Saved draft</button>':
+             '<button class="btn q s" onclick="openQuote('+jsq(e.enqNo)+')">📄 Quote</button>')+'</td>'+
     '<td><button class="btn o s" onclick="openFollowUp('+jsq(e.enqNo)+')">📅 Follow Up'+(e.followups.n?' ('+e.followups.n+')':'')+'</button></td>'+
     '<td><button class="btn w s" onclick="custWa('+jsq(e.enqNo)+')">💬 WA</button></td><td>'+status+'</td>'+
     '<td>'+(e.status==='Lost Customer'?'':'<button class="btn v s" onclick="orderPick('+jsq(e.enqNo)+')">📦 Order</button>')+'</td></tr>';
