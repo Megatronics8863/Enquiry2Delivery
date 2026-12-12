@@ -44,8 +44,10 @@ const NUMBERS = {
 // BASE   = settings / staff / holidays / FMS steps (change only in Setup)
 // STOCK  = product stock map (changes only on IMS refresh / product save)
 let CACHE = {}, BASE = null, STOCK = null;
-const bump = () => { CACHE = {}; };
-const clearSetup = () => { BASE = null; STOCK = null; CACHE = {}; };
+// VER changes on every save / new call → open screens see the change within ~10 s (listVersion)
+let VER = Date.now();
+const bump = () => { CACHE = {}; VER++; };
+const clearSetup = () => { BASE = null; STOCK = null; CACHE = {}; VER++; };
 async function cached(name, fn) {
   const c = CACHE[name];
   if (c && c.until > L.nowMs()) return c.res;
@@ -1292,7 +1294,9 @@ const API = {
   saveNodzo, refreshCalls: (ctx, user) => refreshCalls(ctx, user),
   saveImportLinks, importPreview, importRun,
   makeNodzoHook, getNodzoHook,
-  refreshData: () => { bump(); return Promise.resolve({ success: true }); }
+  refreshData: () => { bump(); return Promise.resolve({ success: true }); },
+  // tiny "has anything changed?" check — no database, answers in a few ms
+  listVersion: () => Promise.resolve({ success: true, v: VER })
 };
 
 module.exports = { API, seed, bump: clearSetup };
