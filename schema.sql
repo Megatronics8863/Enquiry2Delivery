@@ -195,6 +195,15 @@ create table if not exists mgx.action_log (
 );
 create index if not exists action_log_ts_idx on mgx.action_log (ts);
 
+-- Purchase Orders (made in the Purchase tab; kept forever — no change, no delete)
+create table if not exists mgx.purchase_orders (
+  po_no text primary key, vendor text not null, address text not null default '', phone text not null default '',
+  po_date date not null, booking_date date not null, expected_date date not null,
+  items jsonb not null default '[]', total numeric not null default 0,
+  created_by text not null default '', created_at timestamptz not null default now()
+);
+alter table mgx.order_items add column if not exists po_no text not null default '';
+
 -- ── Data-safety triggers ──────────────────────────────────────────────
 create or replace function mgx.block_delete() returns trigger language plpgsql as $$
 begin
@@ -210,13 +219,13 @@ declare t text;
 begin
   foreach t in array array['settings','staff','holidays','products','quote_templates','enquiries','enquiry_items',
                            'quotations','followups','orders','order_items','payments','wa_log','fms_steps',
-                           'events','tasks','setup_history','history','action_log','calls'] loop
+                           'events','tasks','setup_history','history','action_log','calls','purchase_orders'] loop
     execute format('drop trigger if exists no_delete on mgx.%I', t);
     execute format('create trigger no_delete before delete on mgx.%I for each row execute function mgx.block_delete()', t);
     execute format('drop trigger if exists no_truncate on mgx.%I', t);
     execute format('create trigger no_truncate before truncate on mgx.%I for each statement execute function mgx.block_delete()', t);
   end loop;
-  foreach t in array array['quotations','followups','payments','wa_log','events','setup_history','history','action_log','calls'] loop
+  foreach t in array array['quotations','followups','payments','wa_log','events','setup_history','history','action_log','calls','purchase_orders'] loop
     execute format('drop trigger if exists no_update on mgx.%I', t);
     execute format('create trigger no_update before update on mgx.%I for each row execute function mgx.block_update()', t);
   end loop;
