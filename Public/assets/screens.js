@@ -344,7 +344,8 @@ function enqRow(e){
   var closed=['Ordered','Delivered','Lost Customer'].indexOf(e.status)>=0;
   var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+aiTag(i)+'</div>'; }).join('');
   var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
-    '<select onchange="enqStatus('+jsq(e.enqNo)+',this)">'+opts(['Enquiry','Quotation Sent','Lost Customer'],e.status)+'</select>';
+    '<select class="'+(NOFMS.indexOf(e.status)>=0?'nofms':'')+'" onchange="enqStatus('+jsq(e.enqNo)+',this)" title="'+(NOFMS.indexOf(e.status)>=0?'No FMS for this customer':'')+'">'+opts(['Enquiry','Quotation Sent','Lost Customer'].concat(NOFMS),e.status)+'</select>'+
+    (NOFMS.indexOf(e.status)>=0?'<div class="small muted">no FMS</div>':'');
   return '<tr><td><a class="lnk" onclick="openEnq('+jsq(e.enqNo)+')">'+esc(e.enqNo)+'</a></td><td class="nowrap">'+esc(e.date)+(e.time?'<div class="small muted">🕒 '+esc(e.time)+'</div>':'')+'</td>'+
     '<td><b>'+esc(e.customer)+'</b>'+(e.priority?'<div class="prio-'+esc(e.priority)+'">'+esc(e.priority)+'</div>':'')+(e.fromNodzo?'<div class="small muted">📞 from Nodzo</div>':'')+'</td>'+
     '<td><span class="nowrap">'+esc(e.phone)+'</span>'+callBadge(e)+'</td>'+
@@ -368,10 +369,13 @@ function callBadge(e){
   return h;
 }
 function enqById(no){ var l=DATA.enq||[]; for(var i=0;i<l.length;i++) if(l[i].enqNo===no) return l[i]; return null; }
+/** Not real customers: no Enquiry FMS and no Missed Call FMS while the enquiry has one of these. */
+var NOFMS=['Window Shopper','Service Call','Internal Call'];
 function enqStatus(no,sel){
   if(needMe()){ drawEnq(); return; }
   var v=sel.value, reason='';
   if(v==='Lost Customer'){ reason=prompt('Why was the customer lost?'); if(!reason){ drawEnq(); return; } }
+  if(NOFMS.indexOf(v)>=0&&!confirm('Mark '+no+' as "'+v+'"?\n\nAll open FMS steps of this enquiry (Enquiry FMS + Missed Call FMS) will be closed, and no new steps will come for it.')){ drawEnq(); return; }
   api('setEnquiryStatus',[no,v,reason,me()],function(){ reload(); });
 }
 function custWa(no){
