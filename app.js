@@ -29,7 +29,9 @@ const IMP = require('./import');
 const CALLS = require('./calls');
 const { txt, num, fail } = L;
 
-const ENQ_STATUSES = ['Enquiry', 'Quotation Sent', 'Ordered', 'Delivered', 'Lost Customer'];
+const ENQ_STATUSES = ['Enquiry', 'Quotation Sent', 'Ordered', 'Delivered', 'Lost Customer', 'Window Shopper', 'Service Call', 'Internal Call'];
+/** Not customers to follow up: NO FMS (no Enquiry FMS steps, no Missed Call FMS) while an enquiry has one of these. */
+const NO_FMS = ['Window Shopper', 'Service Call', 'Internal Call'];
 const PURCHASE_STATUSES = ['To order', 'Ordered', 'Reached Store', 'Available at Store'];
 const ORDER_STATUSES = ['Pending', 'In Progress', 'Delivered'];
 const NUMBERS = {
@@ -413,7 +415,7 @@ function setEnquiryStatus(ctx, enqNo, status, reason, user) {
     const b = await base(db);
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     enqNo = txt(enqNo, 30); status = txt(status, 30);
-    if (['Enquiry', 'Quotation Sent', 'Lost Customer'].indexOf(status) < 0) return fail('Use the Order button for Ordered; Delivered is set from the order.');
+    if (['Enquiry', 'Quotation Sent', 'Lost Customer'].concat(NO_FMS).indexOf(status) < 0) return fail('Use the Order button for Ordered; Delivered is set from the order.');
     const e = (await db.query('select * from mgx.enquiries where enq_no=$1 for update', [enqNo])).rows[0];
     if (!e) return fail('Enquiry not found.');
     if (e.status === status) return { success: true, message: 'No change.' };
@@ -429,7 +431,11 @@ function setEnquiryStatus(ctx, enqNo, status, reason, user) {
       wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
       await E.closeOpen(db, b, 'ENQ', enqNo, user, 'Customer lost: ' + reason);
       wa = [];
-    } else if (e.status === 'Lost Customer') {
+    } else if (NO_FMS.indexOf(status) >= 0) {
+      // Window Shopper / Service Call / Internal Call → every open Enquiry FMS + Missed Call FMS step is closed
+      await E.closeOpen(db, b, 'ENQ', enqNo, user, 'Status: ' + status + ' (no FMS)');
+      await E.closeOpen(db, b, 'CALL', enqNo, user, 'Status: ' + status + ' (no FMS)');
+    } else if (e.status === 'Lost Customer' || NO_FMS.indexOf(e.status) >= 0) {
       // re-opened: start the flow again from the first step not yet done
       const last = (await db.query("select max(step_no) m from mgx.tasks where flow='ENQ' and ref_no=$1 and status in ('Done','Done (auto)')", [enqNo])).rows[0].m || 0;
       if (b.steps.ENQ.length > last) {
@@ -482,15 +488,21 @@ function getQuoteData(ctx, enqNo) {
       db.query('select * from mgx.enquiries where enq_no=$1', [enqNo]),
       db.query(`select quote_no, items, total, created_at, coalesce((select a.new_name from mgx.staff_alias a where a.old_name=q.sales_head), q.sales_head) sales_head
                 from mgx.quotations q where enq_no=$1 order by id desc limit 1`, [enqNo]),
-      db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])]);
+      db.query('select product, qty, amount, notes, created_at from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])]);
     const e = qE.rows[0];
     if (!e) return fail('Enquiry ' + enqNo + ' not found.');
     const last = qL.rows[0];
     const sent = last ? await quoteSentAt(db, enqNo, last.created_at) : null;
+    // GST of the same product in the last quotation is kept
+    const gstOf = {}; ((last && last.items) || []).forEach((l) => { gstOf[String(l.product).toLowerCase()] = l.gst; });
     const items = qI.rows
-      .map((r) => ({ product: r.product, qty: Number(r.qty), rate: Number(r.amount), gst: 18, notes: r.notes, stock: stockOf(sm, r.product) }));
+      .map((r) => ({ product: r.product, qty: Number(r.qty), rate: Number(r.amount), gst: gstOf[String(r.product).toLowerCase()] != null ? gstOf[String(r.product).toLowerCase()] : 18,
+                     notes: r.notes, stock: stockOf(sm, r.product) }));
+    // Enquiry items changed AFTER the last quotation (Edit Enquiry) → the quotation shows the new items
+    const itemsAt = qI.rows.length ? Math.max.apply(null, qI.rows.map((r) => L.toMs(r.created_at))) : 0;
+    const useEnq = !last || (qI.rows.length && itemsAt > L.toMs(last.created_at));
     return { success: true, enq: { enqNo: e.enq_no, customer: e.customer, phone: e.phone, place: e.place, status: e.status, staff: e.staff },
-             items: last ? last.items : items,
+             items: useEnq ? items : last.items,
              lastQuote: last ? { quoteNo: last.quote_no, total: Number(last.total), at: L.fmtDate(L.toMs(last.created_at)), salesHead: last.sales_head,
                                        sent: !!sent, sentAt: sent ? L.fmtTs(L.toMs(sent)) : '' } : null };
   });
@@ -510,6 +522,18 @@ function saveQuotation(ctx, enqNo, items, user, salesHead) {
     const total = L.money(lines.reduce((t, i) => t + i.net, 0));
     const quoteNo = await nextNo(db, b.st, 'QT');
     await db.query('insert into mgx.quotations(quote_no, enq_no, items, total, created_by, sales_head) values ($1,$2,$3,$4,$5,$6)', [quoteNo, enqNo, JSON.stringify(lines), total, user, head]);
+    // The enquiry's "Items & Stock" follow the saved quotation (product, qty, rate, notes).
+    // Old lines are kept (inactive) and the change is written in the history — never deleted.
+    if (['Ordered', 'Delivered'].indexOf(e.status) < 0) {
+      const oldItems = (await db.query('select product, qty, amount, notes from mgx.enquiry_items where enq_no=$1 and active order by sl', [enqNo])).rows;
+      const before = JSON.stringify(oldItems.map((i) => [i.product, Number(i.qty), Number(i.amount), i.notes]));
+      const after = JSON.stringify(lines.map((i) => [i.product, i.qty, i.rate, i.notes]));
+      if (before !== after) {
+        await db.query('update mgx.enquiry_items set active=false, updated_at=now() where enq_no=$1 and active', [enqNo]);
+        for (const l of lines) await db.query('insert into mgx.enquiry_items(enq_no, sl, product, qty, amount, notes) values ($1,$2,$3,$4,$5,$6)', [enqNo, l.sl, l.product, l.qty, l.rate, l.notes]);
+        await L.hist(db, enqNo, 'items', before, after + ' (from ' + quoteNo + ')', user);
+      }
+    }
     // Saved = DRAFT (orange in the list). Status changes to "Quotation Sent" only with the ✅ Sent button.
     await E.event(db, enqNo, 'QUOTE', user);
     const wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
