@@ -37,7 +37,8 @@ const E = require('./engine');
 const IMS = require('./ims');
 const { oldDate } = require('./import');      // understands 23/11/2026, 10:35:47 · 23-Nov-2026 · 07:20 PM …
 const { withTx, withRead, query } = require('./db');
-const AI = require('./aiitems');                 // 🤖 products named in the Nodzo AI summary
+const AI = require('./aiitems');
+const NO_FMS = ['Window Shopper', 'Service Call', 'Internal Call'];      // statuses with no Enquiry FMS / Missed Call FMS                 // 🤖 products named in the Nodzo AI summary
 
 const DIR_LABEL = { missed: 'Missed', inbound: 'Incoming', outbound: 'Outgoing', no_answer: 'No answer' };
 
@@ -296,7 +297,8 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
     const calls = byPhone[phone], first = calls[0], name = (calls.find((c) => c.name) || {}).name || '';
     const enq = latest[phone];
     // same customer, but nothing happened on the last enquiry for more than N days (default 30) → this call starts a NEW enquiry
-    const stale = enq && first.ms - L.toMs(enq.last_at) > o.newDays;
+    // (an "Internal Call" number — staff, office — never gets a new enquiry: its calls just stay on the same record)
+    const stale = enq && enq.status !== 'Internal Call' && first.ms - L.toMs(enq.last_at) > o.newDays;
     if (!enq || stale) {
       if (nextN === null) nextN = await nextEnqN(db, b.st);
       const enqNo = 'ENQ' + String(nextN++).padStart(4, '0');
@@ -345,6 +347,7 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
   // FMS — only for calls after the sheet was connected (live calls); history makes no tasks
   for (const phone of phones) {
     const e = enqOf[phone];
+    if (NO_FMS.indexOf(e.status) >= 0) continue;   // Window Shopper / Service Call / Internal Call → calls saved, NO FMS tasks
     if (startFms.indexOf(phone) >= 0) await E.startFlow(db, b, ctx, 'ENQ', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 'Nodzo');
     for (const c of byPhone[phone]) {
       if (c.ms < o.since) continue;
