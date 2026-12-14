@@ -118,7 +118,7 @@ function setHours(){
     '<div class="sec">Holidays (skipped in deadlines)</div><div class="tw"><table><tr><th>Date</th><th>Description</th><th></th></tr><tbody id="holT"></tbody></table></div>'+
     '<div class="acts" style="justify-content:space-between"><button class="btn l" id="holAdd">+ Add holiday</button><button class="btn p" id="holSave">💾 Save holidays</button></div>'+
     '<div class="sec">Starting numbers (to continue from your old app)</div><div class="alert info">Leave empty to keep. Example: last enquiry was ENQ2235 → type 2236.</div><div class="fg">'+
-    n('next_ENQ','Next Enquiry no. (ENQ…)')+n('next_REG','Next Regular order (REG-…)')+n('next_PKG','Next Package order (PKG-…)')+n('next_QT','Next Quotation (QT…)')+'</div>'+
+    n('next_ENQ','Next Enquiry no. (ENQ…)')+n('next_REG','Next Regular order (REG-…)')+n('next_PKG','Next Package order (PKG-…)')+n('next_QT','Next Quotation (QT…)')+n('next_PO','Next Purchase Order (PO…)')+'</div>'+
     '<div class="acts"><button class="btn p" id="nSave">💾 Save numbers</button></div>';
   drawHol();
   $('holAdd').onclick=function(){ hol.push({date:todayYmd(),desc:''}); drawHol(); };
@@ -128,7 +128,7 @@ function setHours(){
     api('saveSettings',[PIN,v,me()||'Admin'],function(){ rebootSetup(); },this);
   };
   $('holSave').onclick=function(){ api('saveHolidays',[PIN,hol.filter(function(h){ return h.date; }).map(function(h){ return {date:ymdToDmy(h.date),desc:h.desc}; }),me()||'Admin'],function(){ rebootSetup(); },this); };
-  $('nSave').onclick=function(){ var v={}; ['ENQ','REG','PKG','QT'].forEach(function(k){ var x=$('h_next_'+k).value; if(x) v['next_'+k]=x; });
+  $('nSave').onclick=function(){ var v={}; ['ENQ','REG','PKG','QT','PO'].forEach(function(k){ var x=$('h_next_'+k).value; if(x) v['next_'+k]=x; });
     if(!Object.keys(v).length) return toast('Type at least one number','err'); api('saveSettings',[PIN,v,me()||'Admin'],function(){ rebootSetup(); },this); };
 }
 
