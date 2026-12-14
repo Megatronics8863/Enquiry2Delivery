@@ -36,7 +36,8 @@ const NUMBERS = {
   ENQ: { prefix: 'ENQ', pad: 4, table: 'enquiries', col: 'enq_no' },
   REG: { prefix: 'REG-', pad: 4, table: 'orders', col: 'order_no' },
   PKG: { prefix: 'PKG-', pad: 4, table: 'orders', col: 'order_no' },
-  QT:  { prefix: 'QT', pad: 3, table: 'quotations', col: 'quote_no' }
+  QT:  { prefix: 'QT', pad: 3, table: 'quotations', col: 'quote_no' },
+  PO:  { prefix: 'PO', pad: 4, table: 'purchase_orders', col: 'po_no' }     // PO0007, PO0008 … (start set by next_PO)
 };
 
 // ── SPEED: caches in server memory ───────────────────────────────────────
@@ -84,7 +85,7 @@ async function base(db, fresh) {
 }
 async function nextNo(db, st, kind) {
   const n = NUMBERS[kind];
-  const like = kind === 'REG' || kind === 'PKG' ? n.prefix + '%' : kind === 'ENQ' ? 'ENQ%' : 'QT%';
+  const like = n.prefix + '%';
   const r = await db.query(`select coalesce(max(substring(${n.col} from '(\\d+)$')::bigint),0) m from mgx.${n.table} where ${n.col} like $1`, [like]);
   const next = Math.max(parseInt(st['next_' + kind], 10) || 1, (Number(r.rows[0].m) || 0) + 1);
   return n.prefix + String(next).padStart(n.pad, '0');
@@ -273,6 +274,39 @@ function getEnquiries() {
     rows.sort((a, b) => (b.lastMs - a.lastMs) || (a.enqNo < b.enqNo ? 1 : -1));     // newest call / enquiry on top
     return { success: true, rows };
   }));
+}
+
+/**
+ * ONE-TIME (setting ai_fix_v2): items the app added from call summaries ("🤖 … check", not yet
+ * cleared by staff) that the corrected matcher would NOT add from that enquiry's calls are switched
+ * off (active=false — hidden, never deleted; history + action log written). Staff-checked items are not touched.
+ */
+async function fixAiItems(db) {
+  const done = await db.query("select 1 from mgx.settings where key='ai_fix_v2'");
+  if (done.rowCount) return;
+  const AI = require('./aiitems');
+  const rows = (await db.query("select id, enq_no, product, notes from mgx.enquiry_items where active and notes like '🤖%'")).rows;
+  let off = 0;
+  if (rows.length) {
+    const prepared = AI.prepare((await db.query('select name from mgx.products where active')).rows);
+    const enqs = Array.from(new Set(rows.map((r) => r.enq_no)));
+    const keep = {};                                        // enq_no → {product lower: 1} the corrected matcher finds
+    (await db.query("select enq_no, summary from mgx.calls where enq_no = any($1::text[]) and summary <> ''", [enqs])).rows.forEach((c) => {
+      AI.findItems(c.summary, prepared).forEach((it) => { (keep[c.enq_no] = keep[c.enq_no] || {})[it.product.toLowerCase()] = 1; });
+    });
+    const byEnq = {};
+    for (const r of rows) {
+      if ((keep[r.enq_no] || {})[String(r.product).toLowerCase()]) continue;
+      await db.query("update mgx.enquiry_items set active=false, updated_at=now(), notes=left(notes || ' · removed: wrong match from call summary', 300) where id=$1", [r.id]);
+      await L.hist(db, r.enq_no, 'item', r.product, '(removed — wrong 🤖 match)', 'Update');
+      (byEnq[r.enq_no] = byEnq[r.enq_no] || []).push(r.product); off++;
+    }
+    for (const enq of Object.keys(byEnq)) {
+      await db.query("insert into mgx.action_log(action, details, user_name) values ('AI_ITEMS_FIX', $1, 'Update')", [enq + ' | removed wrong 🤖 items: ' + byEnq[enq].join(', ')]);
+    }
+  }
+  await db.query("insert into mgx.settings(key, value, updated_by) values ('ai_fix_v2', $1, 'Update') on conflict (key) do nothing", ['done: ' + off + ' wrong items hidden']);
+  if (off) console.log('[ai] clean-up: ' + off + ' wrong 🤖 items hidden');
 }
 
 /** epoch ms → "01:05 PM" (IST). '' when there is no real time (old-sheet rows saved at 00:00). */
@@ -525,7 +559,7 @@ function createOrder(ctx, enqNo, type, user) {
 
 function itemOut(r, sm) {
   return { id: Number(r.id), sl: r.sl, product: r.product, qty: Number(r.qty), amount: Number(r.amount), inStore: Number(r.in_store), toOrder: Number(r.to_order),
-           purchaseStatus: r.purchase_status, eta: r.stock_eta ? L.ymdToDmy(r.stock_eta) : '', stockAtStore: r.stock_at_store, checked: !!r.checked_at,
+           purchaseStatus: r.purchase_status, eta: r.stock_eta ? L.ymdToDmy(r.stock_eta) : '', poNo: r.po_no || '', stockAtStore: r.stock_at_store, checked: !!r.checked_at,
            stock: sm ? stockOf(sm, r.product) : null };
 }
 /** Orders of one type (Regular / Package). Delivered ones only when asked. */
@@ -589,6 +623,120 @@ function updateOrderItem(ctx, itemId, field, value, user) {
     return { success: true, message: it.order_no + ': ' + it.product + ' updated.', wa };
   });
 }
+// ═══════════════════════════════════════════════════════════════════
+//  PURCHASE — every "To order" item of open Regular + Package orders → Purchase Order (PO)
+// ═══════════════════════════════════════════════════════════════════
+/** One saved PO for the screen / PDF. */
+function poOut(r) {
+  const items = Array.isArray(r.items) ? r.items : [];
+  return { poNo: r.po_no, vendor: r.vendor, address: r.address, phone: r.phone, date: L.ymdToDmy(L.toYmd(r.po_date)),
+           bookingDate: L.ymdToDmy(L.toYmd(r.booking_date)), expectedDate: L.ymdToDmy(L.toYmd(r.expected_date)),
+           lines: items, total: Number(r.total), by: r.created_by, at: L.fmtTs(L.toMs(r.created_at)) };
+}
+
+/** Purchase screen: items still "To order" + POs made + vendors used before (for auto-fill). */
+function getPurchase() {
+  return cached('purchase', () => read(async (db) => {
+    const [b, qI, qP, qV] = await Promise.all([base(db),
+      db.query(`select i.id, i.order_no, i.product, i.qty, i.to_order, o.order_type, o.customer, o.order_date, o.staff, o.enq_no
+                from mgx.order_items i join mgx.orders o on o.order_no = i.order_no
+                where i.active and o.status <> 'Delivered' and i.purchase_status = 'To order' and i.to_order > 0
+                order by o.order_date, o.order_no, i.sl`),
+      db.query('select * from mgx.purchase_orders order by created_at desc limit 300'),
+      db.query(`select distinct on (lower(vendor)) vendor, address, phone from mgx.purchase_orders order by lower(vendor), created_at desc`)]);
+    return { success: true,
+      toOrder: qI.rows.map((r) => ({ id: Number(r.id), orderNo: r.order_no, enqNo: r.enq_no, type: r.order_type, customer: r.customer, staff: r.staff,
+                                     date: L.ymdToDmy(L.toYmd(r.order_date)), product: r.product, qty: Number(r.qty), toOrder: Number(r.to_order) })),
+      pos: qP.rows.map(poOut), vendors: qV.rows,
+      nextPo: await nextNo(db, b.st, 'PO') };
+  }));
+}
+
+/**
+ * Generate a PO.
+ *  p = { vendor, address, phone, bookingDate, expectedDate,
+ *        lines: [{ itemIds:[order item ids], qty, gst, rate }] }   (the product name is taken from the order items)
+ * In ONE transaction: PO saved (next number) → every chosen item: Purchase Status "Ordered",
+ * Stock ETA = Expected date, PO no. → history + action log → Order FMS moves on.
+ */
+function createPO(ctx, p, user) {
+  return save(async (db) => {
+    const b = await base(db);
+    const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
+    p = p || {};
+    const vendor = txt(p.vendor, 100);
+    if (vendor.length < 2) return fail('Enter the Vendor name.');
+    const address = txt(p.address, 300);
+    const phone = String(p.phone == null ? '' : p.phone).replace(/[^\d+ ]/g, '').trim().slice(0, 20);
+    const today = L.toYmd(L.fmtDate(L.nowMs()));
+    const expected = L.toYmd(p.expectedDate);
+    if (!expected) return fail('Choose the Expected date (when the stock will reach the store).');
+    if (expected < today) return fail('Expected date can not be before today.');
+    const booking = p.bookingDate ? L.toYmd(p.bookingDate) : today;
+    if (!booking) return fail('Booking date is not a valid date.');
+    if (expected < booking) return fail('Expected date can not be before the Booking date.');
+    const lines = Array.isArray(p.lines) ? p.lines.slice(0, 200) : [];
+    if (!lines.length) return fail('Select at least one item.');
+
+    // every item: exists, still "To order", order not delivered — locked so two people can not order it twice
+    const ids = [];
+    lines.forEach((l) => (Array.isArray(l.itemIds) ? l.itemIds : []).forEach((x) => ids.push(parseInt(x, 10) || 0)));
+    if (!ids.length || ids.some((x) => x <= 0)) return fail('Select at least one item.');
+    if (new Set(ids).size !== ids.length) return fail('An item is selected twice — refresh the page.');
+    const rows = (await db.query(`select i.*, o.order_type, o.status ostatus from mgx.order_items i join mgx.orders o on o.order_no = i.order_no
+                                  where i.id = any($1::bigint[]) and i.active for update of i`, [ids])).rows;
+    const byId = {}; rows.forEach((r) => { byId[r.id] = r; });
+    for (const id of ids) {
+      const r = byId[id];
+      if (!r) return fail('An item was removed from its order — refresh the page.');
+      if (r.ostatus === 'Delivered') return fail(r.order_no + ' is already Delivered — refresh the page.');
+      if (r.purchase_status !== 'To order') return fail(r.order_no + ' · ' + r.product + ' is already "' + r.purchase_status + '" (maybe in another PO) — refresh the page.');
+    }
+
+    const out = []; let total = 0;
+    for (let k = 0; k < lines.length; k++) {
+      const l = lines[k], its = (l.itemIds || []).map((x) => byId[parseInt(x, 10)]);
+      if (!its.length) continue;
+      const names = new Set(its.map((r) => String(r.product).trim().toLowerCase()));
+      if (names.size > 1) return fail('One PO line can only have one product — refresh the page.');
+      const need = its.reduce((t, r) => t + Number(r.to_order), 0);
+      const qty = l.qty === '' || l.qty == null ? need : num(l.qty);
+      if (qty === null || qty <= 0 || qty > 100000) return fail('"' + its[0].product + '": enter a Qty more than 0.');
+      const rate = l.rate === '' || l.rate == null ? 0 : num(l.rate);
+      if (rate === null || rate < 0 || rate > 100000000) return fail('"' + its[0].product + '": Rate must be 0 or more.');
+      const gst = l.gst === '' || l.gst == null ? 18 : num(l.gst);
+      if (gst === null || gst < 0 || gst > 28) return fail('"' + its[0].product + '": GST % must be 0–28.');
+      const net = L.money(qty * rate); total += net;
+      out.push({ sl: out.length + 1, model: its[0].product, qty, gst, rate, net, needed: need,
+                 orders: its.map((r) => ({ itemId: Number(r.id), orderNo: r.order_no, qty: Number(r.to_order) })) });
+    }
+    if (!out.length) return fail('Select at least one item.');
+    total = L.money(total);
+
+    const poNo = await nextNo(db, b.st, 'PO');
+    await db.query(`insert into mgx.purchase_orders(po_no, vendor, address, phone, po_date, booking_date, expected_date, items, total, created_by)
+                    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [poNo, vendor, address, phone, today, booking, expected, JSON.stringify(out), total, user]);
+    // the order items → Ordered + Stock ETA + PO no. (old values kept in history)
+    const orders = {};
+    for (const id of ids) {
+      const r = byId[id];
+      await db.query(`update mgx.order_items set purchase_status='Ordered', stock_eta=$2, po_no=$3, checked_at=coalesce(checked_at, now()),
+                      updated_at=now(), updated_by=$4 where id=$1`, [id, expected, poNo, user]);
+      await L.hist(db, r.order_no, r.product + ' · purchaseStatus', r.purchase_status, 'Ordered (' + poNo + ')', user);
+      await L.hist(db, r.order_no, r.product + ' · eta', r.stock_eta ? L.toYmd(r.stock_eta) : '', expected, user);
+      orders[r.order_no] = r.order_type;
+    }
+    let wa = [];
+    for (const no of Object.keys(orders)) {
+      await db.query("update mgx.orders set status='In Progress', updated_at=now(), updated_by=$2 where order_no=$1 and status='Pending'", [no, user]);
+      wa = wa.concat(await E.advance(db, b, ctx, orders[no] === 'Regular' ? 'REG' : 'PKG', no, user) || []);
+    }
+    await L.log(db, ctx, 'PO_CREATED', poNo + ' | ' + vendor + ' | ' + out.length + ' lines | ₹' + total + ' | ETA ' + L.ymdToDmy(expected) + ' | orders ' + Object.keys(orders).join(', '), user);
+    const po = poOut((await db.query('select * from mgx.purchase_orders where po_no=$1', [poNo])).rows[0]);
+    return { success: true, poNo, po, message: 'Purchase Order ' + poNo + ' made for ' + vendor + ' — ' + ids.length + ' item(s) marked Ordered, ETA ' + L.ymdToDmy(expected) + '.', wa };
+  });
+}
+
 /** "✔ Stock checked" button: the person confirms In Store / To Order of every item. */
 function markStockChecked(ctx, orderNo, user) {
   return save(async (db) => {
@@ -1078,10 +1226,10 @@ function saveSettings(ctx, pin, s, user) {
       if (off.length > 6) return fail('At least one working day is needed.');
       set.weekly_off = off.join(',');
     }
-    for (const kind of ['ENQ', 'REG', 'PKG', 'QT']) {
+    for (const kind of ['ENQ', 'REG', 'PKG', 'QT', 'PO']) {
       const v = s['next_' + kind]; if (v === undefined || v === '' || v === null) continue;
       const n = parseInt(v, 10); if (!(n >= 1 && n <= 9999999)) return fail('Starting number for ' + kind + ' must be a positive number.');
-      const N = NUMBERS[kind], like = kind === 'REG' || kind === 'PKG' ? N.prefix + '%' : kind + '%';
+      const N = NUMBERS[kind], like = N.prefix + '%';
       const used = Number((await db.query(`select coalesce(max(substring(${N.col} from '(\\d+)$')::bigint),0) m from mgx.${N.table} where ${N.col} like $1`, [like])).rows[0].m) || 0;
       if (n <= used) return fail(kind + ' starting number must be above the last used number (' + used + ').');
       set['next_' + kind] = String(n);
@@ -1307,8 +1455,24 @@ function saveProducts(ctx, pin, list, user) {
 /** First start: example staff + FMS steps (only when the tables are empty). */
 async function seed() {
   return withTx(async (db) => {
+    // v3.7: PURCHASE ORDERS — kept forever: no change, no delete (same rules as quotations)
+    await db.query(`create table if not exists mgx.purchase_orders (
+      po_no text primary key, vendor text not null, address text not null default '', phone text not null default '',
+      po_date date not null, booking_date date not null, expected_date date not null,
+      items jsonb not null default '[]', total numeric not null default 0,
+      created_by text not null default '', created_at timestamptz not null default now())`);
+    await db.query('create index if not exists po_vendor_idx on mgx.purchase_orders (lower(vendor))');
+    await db.query(`do $$ begin
+      if not exists (select 1 from pg_trigger where tgname='no_delete' and tgrelid='mgx.purchase_orders'::regclass) then
+        create trigger no_delete before delete on mgx.purchase_orders for each row execute function mgx.block_delete();
+        create trigger no_truncate before truncate on mgx.purchase_orders for each statement execute function mgx.block_delete();
+        create trigger no_update before update on mgx.purchase_orders for each row execute function mgx.block_update();
+      end if; end $$`);
+    await db.query("alter table mgx.order_items add column if not exists po_no text not null default ''");
     // v3.1: Sales Head on quotations (added safely, nothing removed)
     await db.query("alter table mgx.quotations add column if not exists sales_head text not null default ''");
+    // v3.6: one-time clean-up of wrong 🤖 items made by the first product matcher (it took "500W"/"1000W" as model codes)
+    await fixAiItems(db);
     // v3.5: quotations saved before the ✅ Sent button existed stay "Quoted" (green): one QUOTE_SENT action each, once
     const qs = await db.query("select value from mgx.settings where key='quote_sent_init'");
     if (!qs.rowCount) {
@@ -1347,6 +1511,7 @@ const API = {
   getBoot, getProducts, refreshStock: (ctx, user) => refreshStock(ctx, user),
   saveEnquiry, updateEnquiry, getEnquiries: () => getEnquiries(), getEnquiry, customerHistory, setEnquiryStatus, saveFollowUp, getFollowUps,
   getQuoteData, saveQuotation, markQuoteSent,
+  getPurchase, createPO,
   createOrder, getOrders, updateOrderItem, markStockChecked, updateOrder, editOrderItems, getOrder,
   getAccounts: () => getAccounts(), addPayment, getSales: () => getSales(), saveCrmFollowUp,
   logWa, getTasks: () => getTasks(), markTaskDone, taskReminder,
