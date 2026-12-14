@@ -6,6 +6,17 @@
  * ═══════════════════════════════════════════════════════════════════════
  */
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
+/**
+ * WHO IS SIGNED IN for the request being handled (set by server.js for every /api call):
+ *   { user: 'Santosh' }  → staff signed in with their own username + password
+ *   { user: '', admin: true } → "admin" sign-in with the shop passcode (Setup only)
+ * Outside a request (background Nodzo / IMS reading) there is no store → the given name is used.
+ */
+const REQ = new AsyncLocalStorage();
+function sessionUser() { const s = REQ.getStore(); return s ? (s.user || (s.admin ? 'Admin' : '')) : null; }
+/** The name written in logs / history: always the signed-in person when there is one. */
+function actor(user) { const s = sessionUser(); return s !== null && s !== '' ? s : txt(user, 60); }
 const { query } = require('./db');
 
 const IST = 330 * 60000;                       // India = UTC + 5:30
@@ -69,7 +80,7 @@ const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
 // ── Action log (who did what, when, from which IP / device) ─────────────
 async function log(db, ctx, action, details, user) {
   await db.query('insert into mgx.action_log(action, details, user_name, ip, device) values ($1,$2,$3,$4,$5)',
-    [action, String(details || '').substring(0, 2000), txt(user, 60) || 'System', (ctx && ctx.ip) || '', (ctx && ctx.device) || '']);
+    [action, String(details || '').substring(0, 2000), actor(user) || 'System', (ctx && ctx.ip) || '', (ctx && ctx.device) || '']);
 }
 /** Log outside the transaction (kept even if the save is refused). */
 async function logNow(ctx, action, details, user) {
@@ -80,7 +91,7 @@ async function hist(db, refNo, field, oldV, newV, user) {
   const o = oldV == null ? '' : String(oldV), n = newV == null ? '' : String(newV);
   if (o === n) return;
   await db.query('insert into mgx.history(ref_no, field, old_value, new_value, changed_by) values ($1,$2,$3,$4,$5)',
-    [refNo, field, o.slice(0, 2000), n.slice(0, 2000), txt(user, 60)]);
+    [refNo, field, o.slice(0, 2000), n.slice(0, 2000), actor(user)]);
 }
 
 // ── Settings ─────────────────────────────────────────────────────────────
@@ -114,13 +125,14 @@ async function settings(db) {
 async function setSetting(db, key, value, user) {
   await db.query(`insert into mgx.settings(key, value, updated_at, updated_by) values ($1,$2,now(),$3)
                   on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
-    [key, String(value), txt(user, 60)]);
+    [key, String(value), actor(user)]);
 }
 const listOf = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
 
 async function staffList(db) {
-  return (await db.query('select name, phone, active from mgx.staff order by sort_order, name')).rows
-    .map((r) => ({ name: r.name, phone: phone10(r.phone), active: !!r.active }));
+  // username + "has a password" only — the password hash never leaves the server
+  return (await db.query("select name, phone, active, coalesce(username,'') username, coalesce(pass_hash,'') <> '' has_pass from mgx.staff order by sort_order, name")).rows
+    .map((r) => ({ name: r.name, phone: phone10(r.phone), active: !!r.active, username: r.username, hasPassword: !!r.has_pass }));
 }
 async function holidays(db) {
   const set = {};
@@ -130,8 +142,14 @@ async function holidays(db) {
 }
 /** The name in "I am" must be an active staff member. */
 function checkUser(staff, user) {
+  // Signed in → the action is ALWAYS done as the signed-in person (the name sent by the screen is ignored)
+  const s = REQ.getStore();
+  if (s) {
+    if (!s.user) return fail('You are signed in as Admin (Setup only). Sign out and sign in with your own username to do this.');
+    user = s.user;
+  }
   const u = txt(user, 60);
-  if (!u) return fail('Select your name in "I am" (top right) first.');
+  if (!u) return fail('Please sign in with your username first.');
   if (!staff.some((s) => s.active && s.name === u)) return fail('"' + u + '" is not in the active staff list. Refresh and select your name again.');
   return { success: true, user: u };
 }
@@ -236,6 +254,7 @@ function workHoursBetween(cal, fromMs, toMs2) {
 
 module.exports = {
   IST, pad2, nowMs, toMs, fmtTs, fmtDate, todayYmd, ymdToDmy, parseTs, toYmd, txt, num, phone10, fail, money,
+  REQ, sessionUser, actor,
   log, logNow, hist, DEFAULT_SETTINGS, settings, setSetting, listOf, staffList, holidays, checkUser,
-  hashPin, checkPin, makeCalendar, addWork, workHoursBetween
+  hashPin, pinMatches, checkPin, makeCalendar, addWork, workHoursBetween
 };
