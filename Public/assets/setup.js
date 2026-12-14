@@ -70,16 +70,30 @@ function stepMove(i,d){ var j=i+d; if(j<0||j>=ED.steps.length) return; var t=ED.
 
 // ── Staff ─────────────────────────────────────────────────────────────
 function setStaff(){
-  var rows=(B.staff||[]).map(function(s){ return {name:s.name,orig:s.name,phone:s.phone,active:s.active}; });
+  // password is never sent back from the server — only "has a password" (the box stays empty = keep it)
+  var rows=(B.staff||[]).map(function(s){ return {name:s.name,orig:s.name,phone:s.phone,active:s.active,username:s.username||'',hasPassword:!!s.hasPassword,password:''}; });
   var draw=function(){
-    $('sBody').innerHTML='<div class="alert info">Everyone who uses the app or does an FMS step. The WhatsApp number is used for task messages. People are never deleted — untick “Active” for someone who left. <b>To rename someone</b> (e.g. Subiya → Office Subiya) just change the name and Save — all their enquiries, orders, tasks and FMS steps move to the new name.</div>'+
-      '<div class="tw"><table><tr><th>#</th><th>Name</th><th>WhatsApp (10 digits)</th><th>Active</th></tr>'+
+    $('sBody').innerHTML='<div class="alert info">Everyone who uses the app or does an FMS step. The WhatsApp number is used for task messages. People are never deleted — untick “Active” for someone who left (they can not sign in any more). <b>To rename someone</b> (e.g. Subiya → Office Subiya) just change the name and Save — all their enquiries, orders, tasks and FMS steps move to the new name.'+
+      '<br><b>Sign-in:</b> give each person a <b>User name</b> (letters / numbers, no spaces) and a <b>Password</b> (6+ characters). Leave Password empty to keep the current one. A new password signs that person out on every device.</div>'+
+      '<div class="tw"><table><tr><th>#</th><th>Name</th><th>WhatsApp (10 digits)</th><th>User name</th><th>Password</th><th>Active</th></tr>'+
       rows.map(function(s,i){ return '<tr><td>'+(i+1)+'</td><td><input data-i="'+i+'" data-k="name" maxlength="60" value="'+esc(s.name)+'"></td><td><input data-i="'+i+'" data-k="phone" maxlength="15" inputmode="tel" value="'+esc(s.phone)+'"></td>'+
+        '<td><input data-i="'+i+'" data-k="username" maxlength="30" value="'+esc(s.username)+'" placeholder="e.g. santosh" autocomplete="off" autocapitalize="none" spellcheck="false" style="width:130px"></td>'+
+        '<td><input data-i="'+i+'" data-k="password" type="password" maxlength="64" value="" placeholder="'+(s.hasPassword?'•••••• (type to change)':'new password')+'" autocomplete="new-password" data-lpignore="true" style="width:190px">'+
+        (s.hasPassword?'<div class="small green">✔ password set</div>':(s.username?'<div class="small red">no password yet</div>':''))+'</td>'+
         '<td><input type="checkbox" data-i="'+i+'" data-k="active"'+(s.active?' checked':'')+'></td></tr>'; }).join('')+'</table></div>'+
       '<div class="acts" style="justify-content:space-between"><button class="btn l" id="sfAdd">+ Add person</button><button class="btn p" id="sfSave">💾 Save Staff</button></div>';
-    $('sBody').querySelectorAll('[data-k]').forEach(function(el){ el.onchange=el.oninput=function(){ var r=rows[+el.getAttribute('data-i')], k=el.getAttribute('data-k'); r[k]=k==='active'?el.checked:el.value; }; });
-    $('sfAdd').onclick=function(){ rows.push({name:'',phone:'',active:true}); draw(); };
-    $('sfSave').onclick=function(){ var list=rows.filter(function(r){ return String(r.name).trim(); }); api('saveStaff',[PIN,list,me()||'Admin'],function(){ rebootSetup(); },this); };
+    $('sBody').querySelectorAll('[data-k]').forEach(function(el){ el.onchange=el.oninput=function(){ var r=rows[+el.getAttribute('data-i')], k=el.getAttribute('data-k'); r[k]=k==='active'?el.checked:(k==='username'?el.value.trim().toLowerCase():el.value); }; });
+    $('sfAdd').onclick=function(){ rows.push({name:'',phone:'',active:true,username:'',password:''}); draw(); };
+    $('sfSave').onclick=function(){
+      var list=rows.filter(function(r){ return String(r.name).trim(); }), bad='';
+      list.forEach(function(r){
+        if(r.username&&!/^[a-z0-9._-]{3,30}$/.test(r.username)) bad=r.name+': user name must be 3–30 letters / numbers (no spaces)';
+        else if(r.password&&r.password.length<6) bad=r.name+': password must be at least 6 characters';
+        else if(r.password&&!r.username) bad=r.name+': enter a user name for this password';
+      });
+      if(bad) return toast(bad,'err');
+      api('saveStaff',[PIN,list.map(function(r){ return {name:r.name,orig:r.orig,phone:r.phone,active:r.active,username:r.username,password:r.password}; }),me()||'Admin'],function(){ rebootSetup(); },this);
+    };
   };
   draw();
 }
