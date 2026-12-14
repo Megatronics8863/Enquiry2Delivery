@@ -225,8 +225,9 @@ function qShowState(st,at){
                 '<span class="small muted">Not saved yet — press 💾 Save first.</span>';
 }
 function qAdd(it){
-  it=it||{product:'',qty:1,gst:18,rate:''};
-  $('qBody').insertAdjacentHTML('beforeend','<tr><td class="qsl c"></td><td><input class="qp" list="prodList" maxlength="200" value="'+esc(it.product)+'"></td><td><input class="qq" type="number" min="0" step="any" value="'+esc(it.qty)+'" style="width:60px"></td>'+
+  it=it||{product:'',qty:1,gst:18,rate:'',notes:''};
+  $('qBody').insertAdjacentHTML('beforeend','<tr><td class="qsl c"></td><td><input class="qp" list="prodList" maxlength="200" value="'+esc(it.product)+'">'+
+    '<input class="qnote" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes (shown under the item)"></td><td><input class="qq" type="number" min="0" step="any" value="'+esc(it.qty)+'" style="width:60px"></td>'+
     '<td><select class="qg">'+[0,5,12,18,28].map(function(g){ return '<option'+(Number(it.gst)===g?' selected':'')+'>'+g+'</option>'; }).join('')+'</select></td>'+
     '<td><input class="qr" type="number" min="0" step="any" value="'+esc(it.rate!=null?it.rate:it.amount)+'" style="width:100px"></td><td class="qn r"></td><td class="noprint"><button class="btn r s" onclick="this.closest(\'tr\').remove();qCalc()">✕</button></td></tr>');
   qCalc();
@@ -237,7 +238,7 @@ function qCalc(){
     var n=(parseFloat(tr.querySelector('.qq').value)||0)*(parseFloat(tr.querySelector('.qr').value)||0); t+=n; tr.querySelector('.qn').textContent=fmt(n); });
   $('qTot').textContent=rs(t);
 }
-function qItems(){ var out=[]; $('qBody').querySelectorAll('tr').forEach(function(tr){ var p=tr.querySelector('.qp').value.trim(); if(p) out.push({product:p,qty:tr.querySelector('.qq').value,gst:tr.querySelector('.qg').value,rate:tr.querySelector('.qr').value}); }); return out; }
+function qItems(){ var out=[]; $('qBody').querySelectorAll('tr').forEach(function(tr){ var p=tr.querySelector('.qp').value.trim(); if(p) out.push({product:p,qty:tr.querySelector('.qq').value,gst:tr.querySelector('.qg').value,rate:tr.querySelector('.qr').value,notes:tr.querySelector('.qnote').value.trim()}); }); return out; }
 function applyTpl(id){
   var t=B.templates.filter(function(x){ return String(x.id)===String(id); })[0]; if(!t) return;
   if(!confirm('Replace the lines with template "'+t.name+'"?')){ $('qTpl').value=''; return; }
@@ -250,7 +251,8 @@ function printQuote(){
   var hs=box.querySelector('.qhead'); if(hs) hs.parentNode.replaceChild(document.createTextNode($('qHead').value||'—'),hs);   // Sales Head as plain text
   box.querySelectorAll('tbody tr').forEach(function(tr){
     var v=function(c){ var el=tr.querySelector(c); return el?el.value:''; };
-    tr.querySelector('.qp').parentNode.textContent=v('.qp'); tr.querySelector('.qq').parentNode.textContent=v('.qq');
+    var note=v('.qnote').trim(), cell=tr.querySelector('.qp').parentNode;           // product name + notes below it in light grey
+    cell.innerHTML=esc(v('.qp'))+(note?'<div class="qnote-p">'+esc(note)+'</div>':''); tr.querySelector('.qq').parentNode.textContent=v('.qq');
     tr.querySelector('.qg').parentNode.textContent=v('.qg')+'%'; tr.querySelector('.qr').parentNode.textContent=fmt(v('.qr'));
   });
   $('printArea').innerHTML=''; $('printArea').appendChild(box);
