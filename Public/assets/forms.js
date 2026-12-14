@@ -9,10 +9,24 @@
 function officeName(){ var l=staffNames(); for(var i=0;i<l.length;i++) if(/subiya/i.test(l[i])) return l[i]; return ''; }
 function itemRowHtml(it){
   it=it||{product:'',qty:1,amount:'',notes:''};
-  return '<tr><td class="sl"></td><td><input class="ip" list="prodList" maxlength="200" value="'+esc(it.product)+'" placeholder="Product name" style="width:100%;min-width:200px" oninput="itemStock(this)"></td>'+
+  return '<tr><td class="sl"></td><td><input class="ip" list="prodList" maxlength="200" value="'+esc(it.product)+'" data-orig="'+esc(it.product||'')+'" placeholder="Pick from IMS list" style="width:100%;min-width:200px" oninput="itemStock(this)" onchange="imsFix(this)"></td>'+
     '<td><input class="iq n" type="number" min="0" step="any" value="'+esc(it.qty)+'"></td><td><input class="ia" type="number" min="0" step="any" value="'+esc(it.amount)+'" style="width:110px"></td>'+
     '<td class="it r nowrap"><b></b></td><td class="is">'+stockBadge(it.product)+'</td><td><input class="in'+(String(it.notes||'').indexOf('🤖')===0?' ainote':'')+'" maxlength="300" value="'+esc(it.notes||'')+'" placeholder="Notes" title="'+(String(it.notes||'').indexOf('🤖')===0?'Added by the app from the call summary: check product &amp; qty, then clear this note':'')+'"></td>'+
     '<td><button type="button" class="btn r s" onclick="this.closest(\'tr\').remove();renum()">✕</button></td></tr>';
+}
+/**
+ * Products must come from the IMS list (the dropdown). Same name in other capitals → IMS spelling.
+ * An old item already on this enquiry/order (data-orig) may stay as it is.
+ */
+function imsFix(el){ var p=PRODUCTS[el.value.trim().toLowerCase()]; if(p) el.value=p.n; el.classList.toggle('bad',!imsOk(el)); }
+function imsOk(el){ var v=el.value.trim(); return !v||!Object.keys(PRODUCTS).length||!!PRODUCTS[v.toLowerCase()]||v===el.getAttribute('data-orig'); }
+/** Returns '' when every product is from IMS, else a message (and the wrong boxes turn red). */
+function imsCheck(){
+  var bad=[];
+  document.querySelectorAll('#itBody .ip').forEach(function(el){ imsFix(el); if(!imsOk(el)) bad.push(el.value.trim()); });
+  if(!bad.length) return '';
+  var f=document.querySelector('#itBody .ip.bad'); if(f) f.focus();
+  return 'Pick the product from the IMS list (dropdown): "'+bad.slice(0,3).join('", "')+'" is not in IMS';
 }
 /** Total = Qty × Amount for every line, and the grand total under the table. */
 function itemTotals(){
@@ -63,6 +77,7 @@ function openEnquiryForm(enqNo,data){
   if(!enqNo) $('ePhone').addEventListener('blur',function(){ custHistory(this.value); });
   $('eSave').onclick=function(){
     if(needMe()) return;
+    var bad=imsCheck(); if(bad) return toast(bad,'err');          // products only from the IMS list
     var p={customer:$('eName').value,phone:$('ePhone').value,place:$('ePlace').value,platform:$('ePlat').value,staff:$('eStaff').value,
            priority:$('ePrio').value,addedBy:$('eAdded').value,notes:$('eNotes').value,items:readItems()};
     if(!p.customer.trim()) return toast('Customer Name is required','err');
@@ -355,6 +370,7 @@ function editOrder(orderNo){
       '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="oSave">💾 Save Changes</button></div>','');
     o.items.forEach(function(i){ addItem({product:i.product,qty:i.qty,amount:i.amount,notes:''}); $('itBody').lastChild.setAttribute('data-id',i.id); });
     $('oSave').onclick=function(){
+      var bad=imsCheck(); if(bad) return toast(bad,'err');        // products only from the IMS list
       var items=[]; document.querySelectorAll('#itBody tr').forEach(function(tr){ var p=tr.querySelector('.ip').value.trim(); if(p) items.push({id:tr.getAttribute('data-id')||'',product:p,qty:tr.querySelector('.iq').value,amount:tr.querySelector('.ia').value}); });
       if(!items.length) return toast('Add at least one product','err');
       api('editOrderItems',[o.orderNo,{customer:$('oN').value,phone:$('oP').value,place:$('oPl').value,items:items},me()],function(){ closeModal(); reload(); },this);
