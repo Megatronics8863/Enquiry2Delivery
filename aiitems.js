@@ -27,26 +27,36 @@ const STOP = new Set(('a an and or the of for with to in on at by from is are wa
 const NUMW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20,
   ek: 1, teen: 3, char: 4, paanch: 5, ondu: 1, eradu: 2, mooru: 3, nalku: 4, aidu: 5, couple: 2 };
 
-/** lower-case, letters/digits only, single spaces: 'SOS AUDIO - 18" LF18X1800' → 'sos audio 18 lf18x1800' */
+/**
+ * lower-case, letters/digits only, single spaces — sizes and watts written the same way everywhere:
+ *   'TOYOTONE - 12" 500W' → 'toyotone 12 500w'      '12 inch 500 watt' → '12 500w'
+ */
 function norm(s) {
-  return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return String(s == null ? '' : s).toLowerCase()
+    .replace(/(\d+(?:\.\d+)?)\s*(?:"|''|”|inches|inch|in\b)/g, '$1 ')        // 12" · 12 inch → 12
+    .replace(/(\d+)\s*(?:watts|watt|w)\b/g, '$1w')                              // 500 watt · 500 w → 500w
+    .replace(/[^a-z0-9]+/g, ' ').trim();
 }
-/** model-like code = has letters AND digits, 3+ chars (LF18X1800, MG10XU, X32) */
-const isModel = (t) => t.length >= 3 && /[a-z]/.test(t) && /\d/.test(t);
+/** size / power / spec value (12, 500w, 4ohm, 2ch, 10m, 230v …) — NOT a model code */
+const isSpec = (t) => /^\d+(?:w|v|hz|khz|ohm|ohms|ch|m|mm|cm|ft|kg|a|k|x|db|mah)?$/.test(t);
+/** model-like code = letters AND digits, 3+ chars, and not a spec value (LF18X1800, MG10XU, X32, CA30) */
+const isModel = (t) => t.length >= 3 && /[a-z]/.test(t) && /\d/.test(t) && !isSpec(t);
 
 /**
  * Prepare the product list once per sync (fast matching for thousands of calls).
- * products = [{ name, stock }]  →  [{ name, model:[codes], words:[key words] }]
+ * products = [{ name }]  →  [{ name, model:[codes], words:[key words], specs:[12, 500w …] }]
  */
 function prepare(products) {
   const out = [];
   (products || []).forEach((p) => {
     if (!p || !p.name) return;
-    const toks = norm(p.name).split(' ').filter(Boolean);
+    const toks = Array.from(new Set(norm(p.name).split(' ').filter(Boolean)));
     const model = toks.filter(isModel);
-    const words = toks.filter((t) => !isModel(t) && t.length >= 3 && !STOP.has(t) && !/^\d+$/.test(t));
-    if (!model.length && words.length < 2) return;      // too vague to match safely (e.g. "Speaker")
-    out.push({ name: String(p.name).slice(0, 200), model, words });
+    const specs = toks.filter(isSpec);
+    const words = toks.filter((t) => !isModel(t) && !isSpec(t) && t.length >= 3 && !STOP.has(t));
+    // safe to match only if: a model code, OR 2+ key words, OR a brand/word + its size/power values
+    if (!model.length && words.length < 2 && !(words.length >= 1 && specs.length >= 1)) return;
+    out.push({ name: String(p.name).slice(0, 200), model, words, specs });
   });
   return out;
 }
@@ -60,9 +70,13 @@ function qtyNear(text, at, len) {
   // AFTER the product: "LF18X1800 2 nos", "X32 digital mixer x 2", "qty 4"
   if ((m = after.match(/^\s*(?:[a-z]+\s+){0,3}?(?:x|qty|quantity)\s*(\d{1,3})\b/))) return pick(m[1]);
   if ((m = after.match(/^\s*(\d{1,3})\s*(?:nos|no|pcs|pieces|units|sets|pairs)\b(.*)$/)) && notNextProduct(m[2])) return pick(m[1]);
+  // "Toyotone 12 500w speaker 2 nos" — up to 4 words in between, but never across another model code
+  if ((m = after.match(/^\s*((?:[a-z0-9]+\s+){1,4}?)(\d{1,3})\s*(?:nos|no|pcs|pieces|units|sets|pairs)\b(.*)$/)) &&
+      !m[1].trim().split(' ').some(isModel) && notNextProduct(m[3])) return pick(m[2]);
   // BEFORE the product: "2 nos LF18X1800", "qty of 3 …", "two SM58"
   if ((m = before.match(/(?:qty|quantity)\s*(?:of\s*)?(\d{1,3})\s*(?:[a-z]+\s*){0,3}$/))) return pick(m[1]);
-  if ((m = before.match(/\b(\d{1,3})\s*(?:nos|no|pcs|pieces|units|sets|pairs|x)\s*(?:of\s*)?(?:[a-z]+\s*){0,3}$/))) return pick(m[1]);
+  if ((m = before.match(/\b(\d{1,3})\s*(?:nos|no|pcs|pieces|units|sets|pairs|x)\s*(?:of\s*)?(?:[a-z]+\s*){0,3}$/)) &&
+      !before.slice(0, m.index).trim().split(' ').slice(-3).some(isModel)) return pick(m[1]);   // "LF18X1800 speaker 2 nos and MG10XU": the 2 is the LF18X1800's
   const last = before.trim().split(' ').slice(-3).reverse();
   for (const w of last) if (NUMW[w]) return NUMW[w];
   if ((m = before.match(/\b(\d{1,2})\s+$/))) return pick(m[1]);                                 // "2 lf18x1800"
@@ -87,12 +101,16 @@ function findItems(summary, prepared) {
     const has = (t) => text.indexOf(' ' + t + ' ') >= 0;
     const found = [];
     prepared.forEach((p) => {
-      let score = 0, hit = '';
+      let score = 0, hit = '', key = '';
       const models = p.model.filter(has);
-      if (models.length) { score = 100 + models.length * 10 + p.words.filter(has).length; hit = models[0]; }
-      else if (p.words.length >= 2 && p.words.every(has)) { score = 10 + p.words.length; hit = p.words[0]; }
+      if (models.length) {                                                       // 1) model code said (LF18X1800)
+        score = 100 + models.length * 10 + p.words.filter(has).length + p.specs.filter(has).length; hit = models[0]; key = hit;
+      } else if (p.words.length && p.words.every(has) && p.specs.every(has) && (p.words.length >= 2 || p.specs.length >= 1)) {
+        // 2) every key word AND every size / power value said ("Toyotone 12 inch 500W")
+        score = 10 + p.words.length * 2 + p.specs.length; hit = p.words[0]; key = p.words.concat(p.specs).join(' ');
+      }
       if (!score) return;
-      found.push({ product: p.name, qty: qtyAll(text, hit), score, hit, pos: text.indexOf(' ' + hit + ' ') });
+      found.push({ product: p.name, qty: qtyAll(text, hit), score, hit: key, pos: text.indexOf(' ' + hit + ' ') });
     });
     // same code / word matched by several products → keep the best one per hit
     found.sort((a, b) => b.score - a.score || a.product.length - b.product.length);
