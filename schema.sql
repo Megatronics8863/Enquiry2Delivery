@@ -26,6 +26,11 @@ create table if not exists mgx.staff (
   sort_order int not null default 0,
   created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );
+-- personal sign-in (Setup → Staff): username + password (only a one-way scrypt hash is stored)
+alter table mgx.staff add column if not exists username text not null default '';
+alter table mgx.staff add column if not exists pass_hash text not null default '';
+alter table mgx.staff add column if not exists pass_at timestamptz;
+create unique index if not exists staff_username_idx on mgx.staff (lower(username)) where username <> '';
 
 create table if not exists mgx.holidays (
   day date primary key, description text not null default '', active boolean not null default true,
