@@ -139,7 +139,9 @@ function getBoot(ctx) {
     return { success: true, settings: pub, pinSet: !!b.st.admin_pin_hash, staff: b.staff, holidays: holList,
              lists: { platforms: L.listOf(b.st.platforms), priorities: L.listOf(b.st.priorities), paymentModes: L.listOf(b.st.payment_modes) },
              flows: E.FLOWS, triggers, steps: b.steps, templates, enqStatuses: ENQ_STATUSES, purchaseStatuses: PURCHASE_STATUSES,
-             orderStatuses: ORDER_STATUSES, appUrl: ctx.appUrl || '', today: L.fmtDate(L.nowMs()) };
+             orderStatuses: ORDER_STATUSES, appUrl: ctx.appUrl || '', today: L.fmtDate(L.nowMs()),
+             // who is signed in on this device (shown top right; every action is saved under this name)
+             me: (() => { const x = L.REQ.getStore() || {}; return { name: x.user || '', admin: !!x.admin }; })() };
   });
 }
 /** Product names + stock for the autocomplete (IMS + every name used before). */
@@ -1194,14 +1196,27 @@ function saveStaff(ctx, pin, list, user) {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     if (!Array.isArray(list) || !list.length) return fail('Add at least one person.');
     if (list.length > 100) return fail('Max 100 people.');
-    const seen = {}, out = [];
+    const seen = {}, seenU = {}, out = [];
     for (let i = 0; i < list.length; i++) {
       const x = list[i] || {}, name = txt(x.name, 60), ph = L.phone10(x.phone);
       if (!name) return fail('Row ' + (i + 1) + ': name is required.');
       if (seen[name.toLowerCase()]) return fail('"' + name + '" is listed twice.');
       if (txt(x.phone, 30) && !ph) return fail(name + ': WhatsApp number must be 10 digits.');
-      seen[name.toLowerCase()] = 1; out.push({ name, ph, active: x.active !== false, order: i, orig: txt(x.orig, 60) });
+      // personal sign-in: username (letters, numbers . _ -) + password (blank = keep the current one)
+      const un = String(x.username == null ? '' : x.username).trim().toLowerCase();
+      if (un && !/^[a-z0-9._-]{3,30}$/.test(un)) return fail(name + ': user name must be 3–30 letters / numbers (no spaces).');
+      if (un === 'admin') return fail(name + ': "admin" is reserved — choose another user name.');
+      if (un && seenU[un]) return fail('User name "' + un + '" is given to two people.');
+      const pw = x.password == null ? '' : String(x.password);
+      if (pw && (pw.length < 6 || pw.length > 64)) return fail(name + ': password must be 6–64 characters.');
+      if (pw && !un) return fail(name + ': enter a user name for this password.');
+      if (un) seenU[un] = 1;
+      seen[name.toLowerCase()] = 1; out.push({ name, ph, active: x.active !== false, order: i, orig: txt(x.orig, 60), un, pw });
     }
+    // a user name kept by someone NOT in this list (removed staff) can not be given to another person
+    const taken = (await db.query("select name, username from mgx.staff where username <> '' and not (lower(name) = any($1::text[]))",
+                                  [out.map((x) => (x.orig || x.name).toLowerCase()).concat(out.map((x) => x.name.toLowerCase()))])).rows;
+    for (const t of taken) if (seenU[t.username.toLowerCase()]) return fail('User name "' + t.username + '" belongs to ' + t.name + ' (inactive). Choose another.');
     // RENAME (e.g. "Subiya" → "Office Subiya"): the person keeps all their work under the new name
     const renamed = [];
     for (const s of out) {
@@ -1231,6 +1246,21 @@ function saveStaff(ctx, pin, list, user) {
       const r = await db.query('update mgx.staff set name=$1, phone=$2, active=$3, sort_order=$4, updated_at=now() where lower(name)=lower($1)', [s.name, s.ph, s.active, s.order]);
       if (!r.rowCount) await db.query('insert into mgx.staff(name, phone, active, sort_order) values ($1,$2,$3,$4)', [s.name, s.ph, s.active, s.order]);
     }
+    // user names + passwords (cleared first so two people can swap user names in one save)
+    const names = out.map((s) => s.name.toLowerCase());
+    const oldU = {}; (await db.query('select name, username from mgx.staff where lower(name) = any($1::text[])', [names])).rows.forEach((r) => { oldU[r.name.toLowerCase()] = r.username; });
+    await db.query("update mgx.staff set username='' where lower(name) = any($1::text[])", [names]);
+    let pwSet = 0;
+    for (const s of out) {
+      await db.query('update mgx.staff set username=$2 where lower(name)=lower($1)', [s.name, s.un]);
+      if ((oldU[s.name.toLowerCase()] || '') !== s.un) await L.hist(db, 'STAFF', s.name + ' · username', oldU[s.name.toLowerCase()] || '', s.un, user);
+      if (s.pw) {
+        await db.query('update mgx.staff set pass_hash=$2, pass_at=now(), updated_at=now() where lower(name)=lower($1)', [s.name, L.hashPin(s.pw)]);
+        await L.hist(db, 'STAFF', s.name + ' · password', '', '(new password set)', user);   // the password itself is never written anywhere
+        pwSet++;
+      }
+    }
+    if (pwSet) await L.log(db, ctx, 'STAFF_PASSWORD', pwSet + ' password(s) set / changed', user);
     const off = await db.query('update mgx.staff set active=false, sort_order=1000, updated_at=now() where active and not (lower(name) = any($1::text[]))', [out.map((s) => s.name.toLowerCase())]);
     await L.log(db, ctx, 'SETUP_STAFF', out.length + ' saved' + (off.rowCount ? ', ' + off.rowCount + ' made inactive' : ''), user);
     return { success: true, message: 'Staff saved.' + (renamed.length ? ' Renamed: ' + renamed.join('; ') + '.' : '') };
@@ -1495,6 +1525,11 @@ function saveProducts(ctx, pin, list, user) {
 /** First start: example staff + FMS steps (only when the tables are empty). */
 async function seed() {
   return withTx(async (db) => {
+    // v3.8: personal sign-in — username + password hash on staff
+    await db.query("alter table mgx.staff add column if not exists username text not null default ''");
+    await db.query("alter table mgx.staff add column if not exists pass_hash text not null default ''");
+    await db.query('alter table mgx.staff add column if not exists pass_at timestamptz');
+    await db.query("create unique index if not exists staff_username_idx on mgx.staff (lower(username)) where username <> ''");
     // v3.7: PURCHASE ORDERS — kept forever: no change, no delete (same rules as quotations)
     await db.query(`create table if not exists mgx.purchase_orders (
       po_no text primary key, vendor text not null, address text not null default '', phone text not null default '',
