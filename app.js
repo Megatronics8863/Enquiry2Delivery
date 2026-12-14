@@ -143,10 +143,11 @@ function getBoot(ctx) {
 /** Product names + stock for the autocomplete (IMS + every name used before). */
 function getProducts() {
   return cached('products', () => read(async (db) => {
-    const rows = (await db.query(`select name, stock, sku from mgx.products where active
-                                  union all
-                                  select distinct product, null::numeric, '' from mgx.enquiry_items where active and lower(product) not in (select name_key from mgx.products)
-                                  limit 20000`)).rows;
+    // ONLY the IMS list (old typed names from enquiries are NOT offered any more).
+    // Products typed in Setup by hand are used only when no IMS sheet is connected.
+    const rows = (await db.query(`select name, stock, sku from mgx.products
+                                  where active and (source = 'ims' or not exists (select 1 from mgx.products where active and source = 'ims'))
+                                  order by name limit 20000`)).rows;
     return { success: true, products: rows.map((r) => ({ n: r.name, s: r.stock == null ? null : Number(r.stock), k: r.sku })) };
   }));
 }
@@ -157,6 +158,34 @@ function refreshStock(ctx, user) {
 // ═══════════════════════════════════════════════════════════════════════
 //  ENQUIRIES
 // ═══════════════════════════════════════════════════════════════════════
+/**
+ * Every product must be picked from the IMS list.
+ * `allowed` = names already on this enquiry / order (old records keep their old names when saved again).
+ * If no product list exists at all (IMS not set up yet), nothing is blocked.
+ */
+async function checkImsItems(db, items, allowed) {
+  const names = Array.from(new Set((items || []).map((i) => String(i.product).trim().toLowerCase()).filter(Boolean)));
+  if (!names.length) return { success: true };
+  const ok = {};
+  (allowed || []).forEach((n) => { ok[String(n).trim().toLowerCase()] = 1; });
+  const q = await db.query(`select name_key from mgx.products where active and name_key = any($1::text[])
+                              and (source = 'ims' or not exists (select 1 from mgx.products where active and source = 'ims'))`, [names]);
+  q.rows.forEach((r) => { ok[r.name_key] = 1; });
+  const any = (await db.query('select 1 from mgx.products where active limit 1')).rowCount;
+  if (!any) return { success: true };
+  const bad = names.filter((n) => !ok[n]);
+  if (!bad.length) return { success: true };
+  const show = (items || []).filter((i) => bad.indexOf(String(i.product).trim().toLowerCase()) >= 0).map((i) => '"' + i.product + '"');
+  return fail('Pick the product from the IMS list: ' + Array.from(new Set(show)).slice(0, 5).join(', ') + ' is not in IMS.');
+}
+/** The IMS spelling of each product (so "n-lab q-9 amplifier" is saved as it is written in IMS). */
+async function imsNames(db, items) {
+  const names = (items || []).map((i) => String(i.product).trim().toLowerCase());
+  if (!names.length) return items;
+  const m = {}; (await db.query('select name_key, name from mgx.products where active and name_key = any($1::text[])', [names])).rows.forEach((r) => { m[r.name_key] = r.name; });
+  return items.map((i) => Object.assign({}, i, { product: m[String(i.product).trim().toLowerCase()] || i.product }));
+}
+
 function checkEnquiry(p, b) {
   p = (p && typeof p === 'object') ? p : {};
   const e = {
@@ -181,6 +210,8 @@ function saveEnquiry(ctx, p, user) {
     const b = await base(db);
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     const c = checkEnquiry(p, b); if (!c.success) return c;
+    const ci = await checkImsItems(db, c.items, []); if (!ci.success) return ci;
+    c.items = await imsNames(db, c.items);
     const e = c.e, enqNo = await nextNo(db, b.st, 'ENQ');
     await db.query(`insert into mgx.enquiries(enq_no, customer, phone, place, platform, staff, priority, notes, added_by, status, created_by, updated_by)
                     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Enquiry',$10,$10)`,
@@ -204,6 +235,9 @@ function updateEnquiry(ctx, enqNo, p, user) {
     const old = (await db.query('select * from mgx.enquiries where enq_no=$1 for update', [enqNo])).rows[0];
     if (!old) return fail('Enquiry ' + enqNo + ' not found.');
     const c = checkEnquiry(p, b); if (!c.success) return c;
+    const had = (await db.query('select distinct product from mgx.enquiry_items where enq_no=$1 and active', [enqNo])).rows.map((r) => r.product);
+    const ci = await checkImsItems(db, c.items, had); if (!ci.success) return ci;
+    c.items = await imsNames(db, c.items);
     const e = c.e;
     const map = { customer: 'customer', phone: 'phone', place: 'place', platform: 'platform', staff: 'staff', priority: 'priority', notes: 'notes', added_by: 'addedBy' };
     for (const col of Object.keys(map)) await L.hist(db, enqNo, col, old[col], e[map[col]], user);
@@ -801,6 +835,8 @@ function editOrderItems(ctx, orderNo, p, user) {
     if (p.phone !== undefined && txt(p.phone, 20) && !phone) return fail('Phone must be a 10-digit mobile number.');
     const c = cleanItems(p.items, { required: true }); if (!c.ok) return fail(c.error);
     const old = (await db.query('select * from mgx.order_items where order_no=$1 and active', [o.order_no])).rows;
+    const ci = await checkImsItems(db, c.items, old.map((r) => r.product)); if (!ci.success) return ci;
+    c.items = await imsNames(db, c.items);
     const keep = {};
     let sl = 1;
     for (const it of c.items) {
