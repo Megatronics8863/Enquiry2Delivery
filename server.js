@@ -3,8 +3,11 @@
  * ═══════════════════════════════════════════════════════════════════════
  *  MEGATRONICS — Enquiry to Delivery + FMS — web server (runs on Render)
  *
- *  • Shows the login page until the SHOP PASSCODE is entered once on a
- *    phone / computer (remembered for 30 days on that device).
+ *  • Shows the login page until a person signs in with THEIR OWN user name
+ *    + password (set in Setup → Staff; remembered 30 days on that device).
+ *    Everything they do is saved under their name (no "I am" picker).
+ *  • First time / emergency: user name "admin" + the SHOP PASSCODE opens
+ *    the app for Setup only (to create the staff user names + passwords).
  *  • Serves the app page and the /api/<function> calls.
  *  • /health is used by the keep-awake ping (Render free plan sleeps
  *    after 15 minutes without visitors). It also touches the database so
@@ -14,7 +17,7 @@
  *
  *  Settings come from Render → Environment:
  *    DATABASE_URL    Supabase connection string (Session pooler)
- *    APP_PASSCODE    shop passcode staff type once per device
+ *    APP_PASSCODE    shop passcode — only for the "admin" sign-in (Setup)
  *    SESSION_SECRET  long random text (Render can generate it)
  *    APP_URL         optional: https://your-app.onrender.com (used in WhatsApp messages)
  * ═══════════════════════════════════════════════════════════════════════
@@ -24,6 +27,7 @@ const crypto = require('crypto');
 const express = require('express');
 const zlib = require('zlib');
 const { migrate, query } = require('./db');
+const L = require('./lib');
 const { API, seed, bump } = require('./app');
 const IMS = require('./ims');
 const CALLS = require('./calls');
@@ -78,9 +82,13 @@ function configProblem() {
 function sign(text) { return crypto.createHmac('sha256', SECRET).update(text).digest('hex'); }
 // Changing APP_PASSCODE logs every device out (its hash is part of the signature).
 function passTag() { return crypto.createHash('sha256').update('pc:' + PASSCODE).digest('hex').slice(0, 16); }
-function makeSession() {
-  const exp = Date.now() + SESSION_DAYS * 864e5;
-  return exp + '.' + sign(exp + '.' + passTag());
+/**
+ * Session cookie = "<payload>.<signature>", payload = base64url JSON {u: username, a: admin, t: password time, e: expiry}.
+ * Signed with SESSION_SECRET + the shop passcode tag → can not be made or changed by anyone else.
+ */
+function makeSession(o) {
+  const payload = Buffer.from(JSON.stringify({ u: o.u || '', a: o.a ? 1 : 0, t: o.t || 0, e: Date.now() + SESSION_DAYS * 864e5 })).toString('base64url');
+  return payload + '.' + sign(payload + '.' + passTag());
 }
 function readCookie(req, name) {
   const raw = req.headers.cookie || '';
@@ -90,12 +98,33 @@ function readCookie(req, name) {
   }
   return '';
 }
-function isLoggedIn(req) {
-  if (configProblem()) return false;
+// staff sign-in details, kept 20 s in memory (a changed password / inactive person is signed out within 20 s)
+const USERS = new Map();
+const DUMMY_HASH = L.hashPin('not-a-real-password');
+async function staffByUsername(un) {
+  const c = USERS.get(un);
+  if (c && c.until > Date.now()) return c.row;
+  const row = (await query("select name, active, pass_hash, coalesce(extract(epoch from pass_at)*1000, 0)::bigint t from mgx.staff where lower(username)=$1 and username <> ''", [un])).rows[0] || null;
+  USERS.set(un, { row, until: Date.now() + 20000 });
+  return row;
+}
+/**
+ * Who is signed in → { user: 'Santosh' } | { user: '', admin: true } | null (not signed in).
+ * Staff sessions end when the person is made inactive, their user name changes or a new password is set.
+ */
+async function readSession(req) {
+  if (configProblem()) return null;
   const v = readCookie(req, COOKIE), p = v.split('.');
-  if (p.length !== 2 || !/^\d+$/.test(p[0]) || Number(p[0]) < Date.now()) return false;
+  if (p.length !== 2 || !p[0] || !/^[0-9a-f]{64}$/.test(p[1])) return null;
   const want = Buffer.from(sign(p[0] + '.' + passTag()), 'hex'), got = Buffer.from(p[1], 'hex');
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return null;
+  let o; try { o = JSON.parse(Buffer.from(p[0], 'base64url').toString('utf8')); } catch (e) { return null; }
+  if (!o || !(Number(o.e) > Date.now())) return null;
+  if (o.a) return { user: '', admin: true };
+  if (!o.u || !DB_READY) return null;
+  let r; try { r = await staffByUsername(String(o.u)); } catch (e) { return null; }
+  if (!r || !r.active || !r.pass_hash || Number(r.t) !== Number(o.t)) return null;
+  return { user: r.name, admin: false };
 }
 function setSessionCookie(res, value, maxAgeSec) {
   res.setHeader('Set-Cookie', COOKIE + '=' + encodeURIComponent(value) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=' + maxAgeSec);
@@ -133,30 +162,43 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.get('/login', (req, res) => {
-  if (isLoggedIn(req)) return res.redirect('/');
+app.get('/login', async (req, res) => {
+  if (await readSession(req)) return res.redirect('/');
   res.sendFile(pageFile('login.html'));
 });
 
-app.post('/login', express.json({ limit: '2kb' }), (req, res) => {
+/** Sign in: { username, password }. Staff → their own login. "admin" + shop passcode → Setup only. */
+app.post('/login', express.json({ limit: '2kb' }), async (req, res) => {
+  const ip = String(req.ip || '?'), dev = String(req.get('user-agent') || '').slice(0, 160);
+  const logIt = (action, details, who) => query('insert into mgx.action_log(action, details, user_name, ip, device) values ($1,$2,$3,$4,$5)',
+    [action, details, who || '', ip.slice(0, 60), dev]).catch(() => {});
   try {
     const problem = configProblem();
     if (problem) return res.status(500).json({ success: false, error: problem });
-    const ip = String(req.ip || '?');
     if (loginBlocked(ip)) return res.status(429).json({ success: false, error: 'Too many wrong tries. Wait 15 minutes and try again.' });
-    const given = String((req.body && req.body.passcode) || '');
-    const a = crypto.createHash('sha256').update(given).digest(), b = crypto.createHash('sha256').update(PASSCODE).digest();
-    if (!given || !crypto.timingSafeEqual(a, b)) {
-      loginWrong(ip);
-      query('insert into mgx.action_log(action, details, user_name, ip, device) values ($1,$2,$3,$4,$5)',
-        ['LOGIN_FAILED', 'Wrong shop passcode', '', ip.slice(0, 60), String(req.get('user-agent') || '').slice(0, 160)]).catch(() => {});
-      return res.status(401).json({ success: false, error: 'Wrong passcode.' });
+    const un = String((req.body && req.body.username) || '').trim().toLowerCase().slice(0, 40);
+    const pw = String((req.body && req.body.password) || '').slice(0, 100);
+    if (!un || !pw) return res.status(400).json({ success: false, error: 'Enter your user name and password.' });
+    const wrong = (why) => { loginWrong(ip); logIt('LOGIN_FAILED', why + ' (user name: ' + un + ')', ''); return res.status(401).json({ success: false, error: 'Wrong user name or password.' }); };
+    if (un === 'admin') {
+      const a = crypto.createHash('sha256').update(pw).digest(), b = crypto.createHash('sha256').update(PASSCODE).digest();
+      if (!crypto.timingSafeEqual(a, b)) return wrong('Wrong admin passcode');
+      TRIES.delete(ip);
+      setSessionCookie(res, makeSession({ a: 1 }), SESSION_DAYS * 86400);
+      logIt('LOGIN', 'Admin signed in (shop passcode) — Setup only', 'Admin');
+      return res.json({ success: true, message: 'Signed in as Admin (Setup only).' });
     }
+    if (!DB_READY) return res.status(503).json({ success: false, error: 'The app is starting — try again in a minute.' });
+    USERS.delete(un);
+    const r = await staffByUsername(un);
+    if (!r || !r.pass_hash) { L.pinMatches(pw, DUMMY_HASH); return wrong('Unknown user name'); }   // same time as a real check
+    if (!r.active) return wrong('Inactive staff');
+    let ok = false; try { ok = await L.pinMatches(pw, r.pass_hash); } catch (e) { ok = false; }
+    if (!ok) return wrong('Wrong password');
     TRIES.delete(ip);
-    setSessionCookie(res, makeSession(), SESSION_DAYS * 86400);
-    query('insert into mgx.action_log(action, details, user_name, ip, device) values ($1,$2,$3,$4,$5)',
-      ['LOGIN', 'Device signed in with shop passcode', '', ip.slice(0, 60), String(req.get('user-agent') || '').slice(0, 160)]).catch(() => {});
-    res.json({ success: true, message: 'Welcome!' });
+    setSessionCookie(res, makeSession({ u: un, t: Number(r.t) }), SESSION_DAYS * 86400);
+    logIt('LOGIN', r.name + ' signed in', r.name);
+    res.json({ success: true, message: 'Welcome, ' + r.name + '!' });
   } catch (e) {
     res.status(500).json({ success: false, error: 'Could not sign in — try again.' });
   }
@@ -199,10 +241,10 @@ app.post('/hook/nodzo/:token', express.json({ limit: '1mb' }), express.urlencode
 });
 
 /** The app page. */
-app.get('/', (req, res) => {
+app.get('/', async (req, res) => {
   const problem = configProblem();
   if (problem) return res.status(500).send('<h3 style="font-family:sans-serif;color:#c53030">' + problem + '</h3>');
-  if (!isLoggedIn(req)) return res.redirect('/login');
+  if (!(await readSession(req))) return res.redirect('/login');
   res.set('Cache-Control', 'no-store');
   res.sendFile(pageFile('index.html'));
 });
@@ -216,13 +258,15 @@ app.get('/', (req, res) => {
 app.post('/api/:fn', express.json({ limit: '1mb' }), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    if (!isLoggedIn(req)) return res.status(401).json({ success: false, error: 'Please sign in again.', login: true });
     if (req.get('X-FMS') !== '1') return res.status(403).json({ success: false, error: 'Request refused.' });
+    const sess = await readSession(req);
+    if (!sess) return res.status(401).json({ success: false, error: 'Please sign in again.', login: true });
     const fn = String(req.params.fn || '');
     if (!Object.prototype.hasOwnProperty.call(API, fn)) return res.status(404).json({ success: false, error: 'Unknown action.' });
     if (!DB_READY) return res.status(503).json({ success: false, error: 'Database is not ready yet' + (DB_ERROR ? ': ' + DB_ERROR : '') + '. Try again in a minute.' });
     const args = Array.isArray(req.body && req.body.args) ? req.body.args.slice(0, 10) : [];
-    const result = await API[fn](ctxOf(req), ...args);
+    // the signed-in person travels with this call: every save / log is done as them
+    const result = await L.REQ.run(sess, () => API[fn](ctxOf(req), ...args));
     sendJson(req, res, result && typeof result === 'object' ? result : { success: false, error: 'No answer from server.' });
   } catch (e) {
     console.error('[api]', req.params.fn, e && e.message);
