@@ -129,7 +129,30 @@ pre.wa{white-space:pre-wrap;background:#f1f5f9;padding:10px;border-radius:8px;fo
 .qedit td input{width:100%}
 
 #printArea{display:none}
+/* ── Purchase Order (same layout as MEGATRONICS_Purchase_Order_Format.pdf) ── */
+tr.sel td{background:#eef4ff}
+.po{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:13px}
+.po .poh1{text-align:center;color:#a5162c;font-size:26px;font-weight:800;letter-spacing:1px}
+.po .poadd{text-align:center;font-weight:700;font-size:11px;color:#3b0d4a;margin-top:2px}
+.po .porow{display:flex;justify-content:space-between;font-size:11px;margin:12px 0 6px}
+.po .potitle{text-align:center;font-weight:800;letter-spacing:2px;color:#3b0d4a;text-decoration:underline;margin:10px 0 6px;font-size:15px}
+.po .pogrid{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-top:1px solid #3b0d4a;padding-top:10px;line-height:1.7}
+.po .pogrid b{color:#3b0d4a}
+.po .pored{color:#a5162c}
+.po p{margin:8px 0 14px}
+.po .pot{width:100%;border-collapse:collapse}
+.po .pot th{background:#3b0d4a!important;color:#fff!important;font-size:12px;text-align:left;position:static}
+.po .pot td{border:1px solid #3b0d4a;padding:7px;height:30px;overflow-wrap:normal}
+.po .pot tfoot td{border:1px solid #3b0d4a}
+.po .posign{display:flex;justify-content:space-between;margin-top:30px;font-size:12px}
+.po .posign b:first-child{color:#3b0d4a}
+.po .pofoot{display:flex;justify-content:space-between;font-size:10px;color:#666;margin-top:40px}
+.po.edit .f{margin:4px 0} .po.edit .f input{width:100%}
 @media print{
+  @page{size:A4;margin:12mm}
+  html,body{background:#fff!important}
+  .po .pot th{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .po .pofoot{position:fixed;left:0;right:0;bottom:0}
   body>*:not(#printArea){display:none!important}
   #printArea{display:block!important}
   .qbox{border:0}
