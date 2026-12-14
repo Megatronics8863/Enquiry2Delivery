@@ -17,8 +17,13 @@ function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g,function(c){retu
 function jsq(v){ return esc(JSON.stringify(String(v==null?'':v))); }        // safe string for onclick="f(…)"
 var _tt;
 function toast(msg,type){ var t=$('toast'); t.textContent=(type==='err'?'✖ ':type==='ok'?'✔ ':'')+msg; t.className=type||'ok'; clearTimeout(_tt); _tt=setTimeout(function(){t.className='';},type==='err'?7000:3500); }
-function me(){ return $('meSel').value; }
-function needMe(){ if(me()) return false; toast('Select your name in 👤 (top right) first','err'); $('meSel').focus(); $('meSel').style.outline='3px solid #fca5a5'; return true; }
+/** The signed-in person (from the server — there is no "I am" picker; every save is done as this person). */
+function me(){ return (B&&B.me&&B.me.name)||''; }
+function needMe(){
+  if(me()) return false;
+  toast(B&&B.me&&B.me.admin?'You are signed in as Admin (Setup only). Logout and sign in with your own user name to do this.':'Please sign in again','err');
+  return true;
+}
 function fmt(n){ return new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(Number(n)||0); }
 function rs(n){ return '₹'+fmt(n); }
 function lsGet(k){ try{ var v=localStorage.getItem('mgx_'+k); return v?JSON.parse(v):null; }catch(e){ return null; } }
@@ -68,11 +73,12 @@ function api(fn,args,onOk,btn,quiet,noWa){
 function boot(){
   var saved=lsGet('boot');
   if(saved&&!B){ B=saved; fillMe(); go(PAGE); }                 // instant: draw with the last known setup
-  api('getBoot',[],function(r){ var first=!saved; B=r; lsSet('boot',r); fillMe(); if(first||PAGE==='setup') go(PAGE); loadProducts(); refreshTaskCount(); },null,true);
+  api('getBoot',[],function(r){ var first=!saved; B=r; lsSet('boot',r); fillMe();
+    if(r.me&&r.me.admin&&PAGE!=='setup'){ PAGE='setup'; first=true; toast('Signed in as Admin: Setup → Staff → give everyone a user name + password','info'); }
+    if(first||PAGE==='setup') go(PAGE); loadProducts(); refreshTaskCount(); },null,true);
 }
 function fillMe(){
-  var cur=me()||lsGet('me')||'';
-  $('meSel').innerHTML='<option value="">— I am —</option>'+opts(staffNames(),cur);
+  $('meName').textContent=B.me?(B.me.admin?'Admin (Setup only)':B.me.name):'';
   $('brand').textContent=(B.settings.company_name||'MEGATRONICS').toUpperCase();
 }
 function loadProducts(){
@@ -91,7 +97,7 @@ function stockBadge(name,stock){
   if(stock===null||stock===undefined) return '';
   return '<span class="bd '+(stock>0?'stock':'nostock')+'">Stock: '+esc(stock)+'</span>';
 }
-$('meSel').addEventListener('change',function(){ lsSet('me',me()); this.style.outline=''; if(TASKS) countTasks(); if(PAGE==='tasks') go('tasks'); });
+$('outBtn').onclick=function(){ signOut(); };
 $('hb').onclick=function(){ toggleMenu(); };
 $('shade').onclick=function(){ toggleMenu(false); };
 function toggleMenu(open){ var d=$('drawer'), o=open===undefined?!d.classList.contains('open'):open; d.classList.toggle('open',o); $('shade').classList.toggle('open',o); }
@@ -120,7 +126,7 @@ setInterval(function(){
 /** After any save: reload the page data. */
 function reload(){ go(PAGE); refreshTaskCount(); }
 function signOut(){
-  if(!confirm('Sign out on this device? You will need the shop passcode again.')) return;
+  if(!confirm('Logout on this device? You will need your user name and password again.')) return;
   fetch('/logout',{method:'POST',credentials:'same-origin'}).then(function(){ try{ localStorage.clear(); }catch(e){} location.href='/login'; })
     .catch(function(){ toast('Could not sign out — try again','err'); });
 }
@@ -188,13 +194,13 @@ function drawDash(r){
     var c=r.cards;
     var k=function(n,l,cls,s,click){ return '<div class="kpi '+(cls||'')+'" onclick="'+(click||'')+'"><div class="n">'+n+'</div><div class="l">'+l+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>'; };
     var h='<div class="kpis">'+
-      k(c.tasksPending,'FMS Tasks Pending','v','All open steps',"go('tasks')")+
-      k(c.tasksLate,'FMS Tasks LATE','r','Past planned time',"go('tasks')")+
       k(c.customers,'Total Customers','','',"go('enq')")+k(c.enquiries,'Total Enquiries','','Open: '+c.open,"go('enq')")+
       k(c.orders,'Total Orders','','Regular '+c.regular+' | Package '+c.package,"go('Regular')")+k(c.sales,'Total Sales','g','Delivered',"go('sales')")+
       k(c.purchasePending,'Purchase Pending','r','Items still to order',"go('Regular')")+k(c.stockOrdered,'Stock Ordered','a','In transit – ETA to store',"go('Regular')")+
       k(c.reachedStore,'Reached Store','g','Awaiting customer delivery',"go('Regular')")+k(c.deliveryDue,'Customer Delivery Due','r','Within 7 days',"go('Regular')")+
-      k(c.etaOverdue,'ETA Overdue','r','Stock not reached on ETA',"go('Regular')")+k(c.lost,'Lost Customers','r','',"go('enq')")+'</div>';
+      k(c.etaOverdue,'ETA Overdue','r','Stock not reached on ETA',"go('Regular')")+k(c.lost,'Lost Customers','r','',"go('enq')")+
+      k(c.tasksPending,'FMS Tasks Pending','v','All open steps',"go('tasks')")+          // next to Lost Customers
+      k(c.tasksLate,'FMS Tasks LATE','r','Past planned time',"go('tasks')")+'</div>';
     if(r.calls){ var cl=r.calls;
       h+='<div class="sec">📞 Calls (Nodzo)</div><div class="kpis">'+k(cl.total,'Total Calls','','',"go('enq')")+k(cl.incoming,'Incoming','g')+k(cl.outgoing,'Outgoing','v')+
         k(cl.missed,'Missed','r')+k(cl.noAnswer,'No answer','a','Customer did not pick up')+
