@@ -99,14 +99,14 @@ document.querySelectorAll('#drawer button').forEach(function(b){ b.onclick=funct
   if(p==='export') return exportExcel(); if(p==='logout') return signOut(); go(p); }; });
 $('newEnqBtn').onclick=function(){ openEnquiryForm(null); };
 
-var TITLES={dash:'Dashboard',tasks:'My Tasks',enq:'Enquiry List',Regular:'Regular Orders',Package:'Package Orders',acc:'Accounts',sales:'Sales Data',report:'Daily Report',setup:'Setup'};
+var TITLES={dash:'Dashboard',tasks:'My Tasks',enq:'Enquiry List',Regular:'Regular Orders',Package:'Package Orders',acc:'Accounts',pur:'Purchase',sales:'Sales Data',report:'Daily Report',setup:'Setup'};
 function go(p,arg){
   if(p!=='setup') PIN='';            // leaving Setup locks it: the Admin PIN must be typed again next time
   PAGE=p; SHOW=150; $('here').textContent=TITLES[p]||'';
   document.querySelectorAll('#drawer button').forEach(function(b){ b.classList.toggle('on',b.getAttribute('data-p')===p); });
   if(!B){ $('app').innerHTML='<div class="card muted">Loading…</div>'; return; }
   window.scrollTo(0,0);
-  ({dash:pgDash,tasks:pgTasks,enq:pgEnq,Regular:pgOrders,Package:pgOrders,acc:pgAcc,sales:pgSales,report:pgReport,setup:pgSetup}[p]||pgDash)(p,arg);
+  ({dash:pgDash,tasks:pgTasks,enq:pgEnq,Regular:pgOrders,Package:pgOrders,acc:pgAcc,pur:pgPurchase,sales:pgSales,report:pgReport,setup:pgSetup}[p]||pgDash)(p,arg);
 }
 /**
  * Setup locks itself after 10 minutes with no click or key press,
@@ -442,7 +442,7 @@ function drawOrders(){
       h+='<td><b>'+esc(i.product)+'</b><br>'+stockBadge(i.product,i.stock)+'</td><td class="c">'+fmt(i.qty)+'</td><td class="green nowrap">'+(i.amount?rs(i.amount):'—')+'</td>'+
         '<td><input class="n" type="number" min="0" step="any" value="'+esc(i.inStore)+'"'+dis+' onchange="oiSet('+i.id+',\'inStore\',this.value)"></td>'+
         '<td class="c"><b class="'+(i.toOrder>0?'red':'green')+'">'+fmt(i.toOrder)+'</b></td>'+
-        '<td><select class="'+psCls+'"'+dis+' onchange="oiSet('+i.id+',\'purchaseStatus\',this.value)">'+opts(ps,i.purchaseStatus)+'</select></td>'+
+        '<td><select class="'+psCls+'"'+dis+' onchange="oiSet('+i.id+',\'purchaseStatus\',this.value)">'+opts(ps,i.purchaseStatus)+'</select>'+(i.poNo?'<div class="small muted">🧾 '+esc(i.poNo)+'</div>':'')+'</td>'+
         '<td><input class="d" type="date" value="'+esc(dmyToYmd(i.eta))+'"'+dis+' onchange="oiSet('+i.id+',\'eta\',this.value)"></td>'+
         '<td><input style="width:90px" maxlength="100" value="'+esc(i.stockAtStore)+'"'+dis+' onchange="oiSet('+i.id+',\'stockAtStore\',this.value)"></td>';
       if(k===0) h+='<td rowspan="'+n+'"><input class="d" type="date" value="'+esc(dmyToYmd(o.deliveryDate))+'"'+dis+' onchange="oSet('+jsq(o.orderNo)+',\'deliveryDate\',this.value)"></td>'+
