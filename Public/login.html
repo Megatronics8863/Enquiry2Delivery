@@ -19,27 +19,31 @@
 <body>
 <form class="box" id="f" autocomplete="off">
   <h1>MEGATRONICS</h1>
-  <p>Enter the shop passcode. This device will stay signed in for 30 days.</p>
-  <label for="pc">Shop passcode</label>
-  <input id="pc" type="password" maxlength="100" required autofocus>
+  <p>Sign in with your own user name and password. This device stays signed in for 30 days.</p>
+  <label for="un">User name</label>
+  <input id="un" maxlength="40" required autofocus autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username">
+  <label for="pc">Password</label>
+  <input id="pc" type="password" maxlength="100" required autocomplete="current-password">
   <button id="go" type="submit">Sign in</button>
   <div id="msg"></div>
+  <p class="small" style="margin:14px 0 0;font-size:12px">No user name yet? Ask the owner to create one in Setup → Staff.</p>
 </form>
 <script>
-/* Sign-in: sends the passcode to the server; shows ✔ / ✖ message. */
+/* Sign-in: sends user name + password to the server; shows ✔ / ✖ message. */
 var f=document.getElementById('f'), msg=document.getElementById('msg'), btn=document.getElementById('go');
 function show(t,c){ msg.textContent=t; msg.className=c; }
 f.addEventListener('submit',function(e){
   e.preventDefault();
-  var pc=document.getElementById('pc').value;
-  if(!pc){ show('✖ Enter the passcode','err'); return; }
+  var un=document.getElementById('un').value.trim(), pc=document.getElementById('pc').value;
+  if(!un){ show('✖ Enter your user name','err'); return; }
+  if(!pc){ show('✖ Enter your password','err'); return; }
   btn.disabled=true; btn.textContent='Checking…';
   var slow=setTimeout(function(){ show('Server is waking up — please wait (up to 1 minute)…','info'); },5000);
-  fetch('/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({passcode:pc})})
+  fetch('/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:un,password:pc})})
     .then(function(r){ return r.json().catch(function(){ return {success:false,error:'Server error — try again'}; }); })
     .then(function(r){
       clearTimeout(slow); btn.disabled=false; btn.textContent='Sign in';
-      if(r&&r.success){ show('✔ Signed in','ok'); location.href='/'; }
+      if(r&&r.success){ show('✔ '+(r.message||'Signed in'),'ok'); try{ localStorage.clear(); }catch(e){}   /* nothing of the previous person stays on this device */ location.href='/'; }
       else show('✖ '+((r&&r.error)||'Could not sign in'),'err');
     })
     .catch(function(){ clearTimeout(slow); btn.disabled=false; btn.textContent='Sign in'; show('✖ No connection — try again','err'); });
