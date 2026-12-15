@@ -421,7 +421,8 @@ function setEnquiryStatus(ctx, enqNo, status, reason, user) {
     } else if (e.status === 'Lost Customer' || NO_FMS.indexOf(e.status) >= 0) {
       // re-opened: start the flow again from the first step not yet done
       const last = (await db.query("select max(step_no) m from mgx.tasks where flow='ENQ' and ref_no=$1 and status in ('Done','Done (auto)')", [enqNo])).rows[0].m || 0;
-      if (b.steps.ENQ.length > last) {
+      const fmsFrom = L.fmsFromMs(b.st);                                  // recorded before "FMS from" → stays without FMS
+      if (b.steps.ENQ.length > last && !(fmsFrom && L.toMs(e.created_at) < fmsFrom)) {
         await db.query("insert into mgx.events(ref_no, kind, done_by) values ($1,'REOPEN',$2)", [enqNo, user]);
         const afterId = Number((await db.query('select max(id) m from mgx.events')).rows[0].m);
         const st = b.steps.ENQ[last];
@@ -1271,7 +1272,7 @@ function saveSettings(ctx, pin, s, user) {
   return saveSetup(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
     s = (s && typeof s === 'object') ? s : {};
-    const set = {};
+    const set = {}, b0 = await base(db);
     const textKeys = { company_name: 80, company_address: 300, company_gstin: 20, company_mobile: 20, bank_details: 600, quote_terms: 2000 };
     for (const k of Object.keys(textKeys)) if (s[k] !== undefined) set[k] = txt(s[k], textKeys[k]);
     if (set.company_name === '') return fail('Company name is required.');
@@ -1296,6 +1297,14 @@ function saveSettings(ctx, pin, s, user) {
       if (off.length > 6) return fail('At least one working day is needed.');
       set.weekly_off = off.join(',');
     }
+    // "FMS from" date (DD-MM-YYYY): entries recorded before it get no FMS
+    let fmsChanged = false;
+    if (s.fms_from !== undefined) {
+      const d = String(s.fms_from || '').trim();
+      if (d && !L.toYmd(d)) return fail('"FMS from" is not a valid date.');
+      set.fms_from = d ? L.ymdToDmy(L.toYmd(d)) : '';
+      fmsChanged = set.fms_from !== String(b0.st.fms_from || '');
+    }
     for (const kind of ['ENQ', 'REG', 'PKG', 'QT', 'PO']) {
       const v = s['next_' + kind]; if (v === undefined || v === '' || v === null) continue;
       const n = parseInt(v, 10); if (!(n >= 1 && n <= 9999999)) return fail('Starting number for ' + kind + ' must be a positive number.');
@@ -1306,7 +1315,13 @@ function saveSettings(ctx, pin, s, user) {
     }
     for (const k of Object.keys(set)) await L.setSetting(db, k, set[k], user);
     await L.log(db, ctx, 'SETUP_SETTINGS', Object.keys(set).join(', '), user);
-    return { success: true, message: 'Settings saved.' };
+    let closed = 0;
+    if (fmsChanged && set.fms_from) {
+      closed = await E.closeBefore(db, { st: Object.assign({}, b0.st, set), cal: b0.cal }, user);
+      await L.setSetting(db, 'fms_from_applied', set.fms_from, user);
+      await L.log(db, ctx, 'FMS_FROM', 'FMS from ' + set.fms_from + ': ' + closed + ' open steps of older entries closed', user);
+    }
+    return { success: true, message: 'Settings saved.' + (closed ? ' ' + closed + ' open FMS steps of entries before ' + set.fms_from + ' closed.' : '') };
   });
 }
 function saveHolidays(ctx, pin, list, user) {
@@ -1525,6 +1540,16 @@ function saveProducts(ctx, pin, list, user) {
 /** First start: example staff + FMS steps (only when the tables are empty). */
 async function seed() {
   return withTx(async (db) => {
+    // v4.0: "FMS from" date — once per date: open steps of entries recorded before it are Closed (in one go)
+    {
+      const st0 = await L.settings(db);
+      if (st0.fms_from && st0.fms_from_applied !== st0.fms_from) {
+        const n = await E.closeBefore(db, { st: st0 }, 'System');
+        await L.setSetting(db, 'fms_from_applied', st0.fms_from, 'System');
+        await db.query("insert into mgx.action_log(action, details, user_name) values ('FMS_FROM', $1, 'System')", ['FMS from ' + st0.fms_from + ': ' + n + ' open steps of older entries closed']);
+        console.log('[fms] FMS from ' + st0.fms_from + ': ' + n + ' old open steps closed');
+      }
+    }
     // v3.8: personal sign-in — username + password hash on staff
     await db.query("alter table mgx.staff add column if not exists username text not null default ''");
     await db.query("alter table mgx.staff add column if not exists pass_hash text not null default ''");
