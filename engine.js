@@ -247,6 +247,14 @@ async function advance(db, b, ctx, flow, refNo, user) {
 /** Start a flow for a new enquiry / order (step 1 planned from now). */
 async function startFlow(db, b, ctx, flow, refNo, info, user) {
   if (!(b.steps[flow] || []).length) return [];
+  // "FMS from" date (Setup → Hours): an enquiry / order recorded BEFORE it never gets FMS steps
+  // (Missed Call FMS is about the call itself, so it is not stopped here)
+  const from = L.fmsFromMs(b.st);
+  if (from && flow !== 'CALL') {
+    const q = flow === 'ENQ' ? 'select created_at from mgx.enquiries where enq_no=$1' : 'select created_at from mgx.orders where order_no=$1';
+    const r = (await db.query(q, [refNo])).rows[0];
+    if (r && L.toMs(r.created_at) < from) return [];
+  }
   const exists = await db.query('select 1 from mgx.tasks where flow=$1 and ref_no=$2 limit 1', [flow, refNo]);
   if (exists.rowCount) return advance(db, b, ctx, flow, refNo, user);
   const t = await openTask(db, b, flow, refNo, info, 1, L.nowMs());
@@ -260,6 +268,23 @@ async function closeOpen(db, b, flow, refNo, user, reason) {
   const rows = (await db.query("select * from mgx.tasks where flow=$1 and ref_no=$2 and status='Pending'", [flow, refNo])).rows;
   for (const t of rows) await finishTask(db, b, t, 'Closed', user, reason);
   return rows.length;
+}
+
+/**
+ * "FMS from" date: every still-open step of an entry recorded BEFORE the date is Closed
+ * (all in one go — status Closed, never deleted; remarks say why). Missed-call steps of calls before the date too.
+ * Returns how many steps were closed.
+ */
+async function closeBefore(db, b, user) {
+  const from = L.fmsFromMs(b.st);
+  if (!from) return 0;
+  const at = new Date(from), why = 'FMS starts from ' + b.st.fms_from + ' — entry recorded before that date';
+  const r = await db.query(`update mgx.tasks t set status='Closed', actual=now(), delay_hrs=null, done_by=$2, remarks=$3, updated_at=now()
+    where t.status='Pending' and (
+      (t.flow='ENQ' and exists (select 1 from mgx.enquiries e where e.enq_no=t.ref_no and e.created_at < $1)) or
+      (t.flow in ('REG','PKG','CRM') and exists (select 1 from mgx.orders o where o.order_no=t.ref_no and o.created_at < $1)) or
+      (t.flow='CALL' and t.created_at < $1))`, [at, L.txt(user, 60) || 'System', why]);
+  return r.rowCount;
 }
 
 /** After a Setup change: open tasks take the new WHO / WHAT / HOW / trigger / deadline. */
@@ -292,5 +317,5 @@ function taskOut(b, r) {
   };
 }
 
-module.exports = { FLOWS, TRIGGERS, trigSet, DEFAULT_STEPS, MAX_STEPS, loadSteps, event, advance, startFlow, closeOpen, openTask,
+module.exports = { FLOWS, TRIGGERS, trigSet, DEFAULT_STEPS, MAX_STEPS, loadSteps, event, advance, startFlow, closeOpen, closeBefore, openTask,
                    applySetupToOpenTasks, taskOut, waFor, finishTask, checkTrigger };
