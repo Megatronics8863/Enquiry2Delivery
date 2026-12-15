@@ -264,10 +264,11 @@ async function ensureFms(ctx, b, counters) {
   let started = 0;
   for (let round = 0; round < 200; round++) {
     const r = await withTx(async (db) => {
+      // only enquiries recorded on / after the "FMS from" date (older ones never get FMS)
       const rows = (await db.query(`select e.enq_no, e.customer from mgx.enquiries e
-                                    where e.status in ('Enquiry','Quotation Sent')
+                                    where e.status in ('Enquiry','Quotation Sent') and e.created_at >= $1
                                       and not exists (select 1 from mgx.tasks t where t.flow='ENQ' and t.ref_no=e.enq_no)
-                                    order by e.created_at limit 50`)).rows;
+                                    order by e.created_at limit 50`, [new Date(L.fmsFromMs(b.st) || 0)])).rows;
       for (const e of rows) await E.startFlow(db, b, ctx, 'ENQ', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 'Nodzo');
       return { success: true, n: rows.length };
     }, true);
