@@ -1115,6 +1115,96 @@ function getDashboard(ctx, from, to) {
     }, platforms: plat, staff: Object.values(staffRows), fms };
   });
 }
+/**
+ * Dashboard card clicked → the records behind that number (same rules + same date filter as the card).
+ * kind: customers · enquiries · orders · sales · purchasePending · stockOrdered · reachedStore · deliveryDue ·
+ *       etaOverdue · lost · tasksPending · tasksLate · calls · incoming · outgoing · missed · noAnswer ·
+ *       callbackPending · platform (extra = platform name)
+ * Returns { title, cols, rows: [[cell…]], refs: [enq_no per row], total } — at most 2000 rows shown.
+ */
+const KPI_KINDS = ['customers', 'enquiries', 'orders', 'sales', 'purchasePending', 'stockOrdered', 'reachedStore', 'deliveryDue', 'etaOverdue', 'lost',
+                   'tasksPending', 'tasksLate', 'calls', 'incoming', 'outgoing', 'missed', 'noAnswer', 'callbackPending', 'platform'];
+function getKpiList(ctx, kind, from, to, extra) {
+  return read(async (db) => {
+    kind = txt(kind, 30);
+    if (KPI_KINDS.indexOf(kind) < 0) return fail('Unknown card.');
+    const b = await base(db), r = range(from, to), LIMIT = 2000;
+    const d = (v) => (v ? L.ymdToDmy(L.toYmd(v)) : '');
+    const ts = (v) => (v ? L.fmtTs(L.toMs(v)) : '');
+    const today = L.todayYmd(), week = L.fmtDate(L.nowMs() + 7 * 864e5).split('-').reverse().join('-');
+    let title = '', cols = [], rows = [], refs = [], total = 0;
+    const take = (q, p) => db.query(q + ' limit ' + (LIMIT + 1), p).then((x) => { total = x.rows.length; return x.rows.slice(0, LIMIT); });
+    const cnt = (q, p) => db.query('select count(*)::int n from (' + q + ') z', p).then((x) => x.rows[0].n);
+
+    if (['enquiries', 'lost', 'platform'].indexOf(kind) >= 0) {
+      const w = kind === 'lost' ? " and e.status='Lost Customer'" : kind === 'platform' ? ' and coalesce(nullif(e.platform,\'\'),\'—\')=$3' : '';
+      const p = kind === 'platform' ? [r.f, r.t, txt(extra, 60)] : [r.f, r.t];
+      const q = `select e.enq_no, e.enq_date, e.customer, e.phone, e.platform, e.staff, e.status,
+                 coalesce((select string_agg(i.product || ' x' || trim(to_char(i.qty,'FM999999990.##')), ', ' order by i.sl) from mgx.enquiry_items i where i.enq_no=e.enq_no and i.active),'') items
+                 from mgx.enquiries e where e.enq_date between $1 and $2${w} order by e.created_at desc`;
+      title = kind === 'lost' ? 'Lost Customers' : kind === 'platform' ? 'Enquiries — ' + txt(extra, 60) : 'Enquiries';
+      cols = ['Enq No.', 'Date', 'Customer', 'Phone', 'Platform', 'Staff', 'Status', 'Items'];
+      const x = await take(q, p); total = await cnt(q, p);
+      rows = x.map((e) => [e.enq_no, d(e.enq_date), e.customer, e.phone, e.platform, e.staff, e.status, e.items]); refs = x.map((e) => e.enq_no);
+    } else if (kind === 'customers') {
+      const q = `select phone, (array_agg(customer order by created_at desc))[1] customer, count(*)::int n, max(enq_date) last,
+                 (array_agg(status order by created_at desc))[1] status, (array_agg(enq_no order by created_at desc))[1] enq_no
+                 from mgx.enquiries where enq_date between $1 and $2 group by phone order by max(created_at) desc`;
+      title = 'Customers'; cols = ['Phone', 'Customer', 'Enquiries', 'Last enquiry', 'Latest status', 'Latest Enq No.'];
+      const x = await take(q, [r.f, r.t]); total = await cnt(q, [r.f, r.t]);
+      rows = x.map((c) => [c.phone, c.customer, String(c.n), d(c.last), c.status, c.enq_no]); refs = x.map((c) => c.enq_no);
+    } else if (kind === 'orders' || kind === 'sales' || kind === 'deliveryDue') {
+      // same rules as the cards: Orders / Sales = order date in the filter; Delivery Due = open orders due within 7 days
+      const where = kind === 'orders' ? 'o.order_date between $1 and $2'
+        : kind === 'sales' ? "o.order_date between $1 and $2 and o.status='Delivered'"
+        : "o.status <> 'Delivered' and o.delivery_date is not null and o.delivery_date <= $1";
+      const p = kind === 'deliveryDue' ? [week] : [r.f, r.t];
+      const q = `select o.order_no, o.order_type, o.order_date, o.customer, o.phone, o.staff, o.status, o.delivery_date, o.enq_no,
+                 coalesce((select sum(i.qty*i.amount) from mgx.order_items i where i.order_no=o.order_no and i.active),0) total
+                 from mgx.orders o where ${where} order by ${kind === 'deliveryDue' ? 'o.delivery_date' : 'o.created_at desc'}`;
+      title = kind === 'sales' ? 'Total Sales (Delivered)' : kind === 'deliveryDue' ? 'Customer Delivery Due (within 7 days)' : 'Orders';
+      cols = ['Order No.', 'Type', 'Order Date', 'Customer', 'Phone', 'Staff', 'Status', 'Delivery Date', 'Value (₹)'];
+      const x = await take(q, p); total = await cnt(q, p);
+      rows = x.map((o) => [o.order_no, o.order_type, d(o.order_date), o.customer, o.phone, o.staff, o.status, d(o.delivery_date), L.money(o.total).toLocaleString('en-IN')]);
+      refs = x.map((o) => o.enq_no);
+    } else if (['purchasePending', 'stockOrdered', 'reachedStore', 'etaOverdue'].indexOf(kind) >= 0) {
+      const w = { purchasePending: "i.purchase_status='To order' and i.to_order > 0", stockOrdered: "i.purchase_status='Ordered'",
+                  reachedStore: "i.purchase_status='Reached Store'", etaOverdue: "i.purchase_status='Ordered' and i.stock_eta is not null and i.stock_eta < $1" }[kind];
+      const p = kind === 'etaOverdue' ? [today] : [];
+      const q = `select o.order_no, o.order_type, o.customer, o.enq_no, i.product, i.qty, i.to_order, i.purchase_status, i.stock_eta, i.po_no
+                 from mgx.order_items i join mgx.orders o on o.order_no=i.order_no
+                 where i.active and o.status <> 'Delivered' and ${w} order by i.stock_eta nulls last, o.order_no, i.sl`;
+      title = { purchasePending: 'Purchase Pending (to order)', stockOrdered: 'Stock Ordered', reachedStore: 'Reached Store', etaOverdue: 'ETA Overdue' }[kind];
+      cols = ['Order No.', 'Type', 'Customer', 'Product', 'Qty', 'To Order', 'Purchase Status', 'Stock ETA', 'PO No.'];
+      const x = await take(q, p); total = await cnt(q, p);
+      rows = x.map((i) => [i.order_no, i.order_type, i.customer, i.product, String(Number(i.qty)), String(Number(i.to_order)), i.purchase_status, d(i.stock_eta), i.po_no || '']);
+      refs = x.map((i) => i.enq_no);
+    } else if (kind === 'tasksPending' || kind === 'tasksLate' || kind === 'callbackPending') {
+      const w = kind === 'tasksLate' ? ' and planned < now()' : kind === 'callbackPending' ? " and flow='CALL'" : '';
+      const q = `select * from mgx.tasks where status='Pending'${w} order by planned`;
+      title = { tasksPending: 'FMS Tasks Pending', tasksLate: 'FMS Tasks LATE', callbackPending: 'Call back pending' }[kind];
+      cols = ['Who', 'Step', 'Ref No.', 'Customer', 'Planned', 'Late by'];
+      const x = await take(q, []); total = await cnt(q, []);
+      rows = x.map((t) => { const o = E.taskOut(b, t); return [t.who, (E.FLOWS[t.flow] ? E.FLOWS[t.flow].name + ' · ' : '') + 'Step ' + t.step_no + ': ' + t.what, t.ref_no, t.customer, ts(t.planned), o.lateBy > 0 ? o.lateBy + ' h' : '']; });
+      refs = x.map((t) => t.enq_no || '');
+    } else {                                                        // calls
+      const w = { calls: '', incoming: " and c.direction='inbound'", outgoing: " and c.direction='outbound'", missed: " and c.direction='missed'", noAnswer: " and c.direction='no_answer'" }[kind];
+      const q = `select c.call_at, c.phone, c.direction, c.staff, c.duration_sec, c.enq_no, e.customer
+                 from mgx.calls c left join mgx.enquiries e on e.enq_no=c.enq_no
+                 where (c.call_at at time zone 'Asia/Kolkata')::date between $1 and $2${w} order by c.call_at desc`;
+      title = { calls: 'Total Calls', incoming: 'Incoming calls', outgoing: 'Outgoing calls', missed: 'Missed calls', noAnswer: 'No answer' }[kind];
+      cols = ['Date & Time', 'Phone', 'Customer', 'Direction', 'Staff', 'Duration', 'Enq No.'];
+      const al = b.alias || {};
+      const x = await take(q, [r.f, r.t]); total = await cnt(q, [r.f, r.t]);
+      rows = x.map((c) => [ts(c.call_at), c.phone, c.customer || '', CALLS.DIR_LABEL[c.direction] || c.direction, al[c.staff] || c.staff || '',
+                            c.duration_sec ? Math.floor(c.duration_sec / 60) + ':' + String(c.duration_sec % 60).padStart(2, '0') : '0:00', c.enq_no || '']);
+      refs = x.map((c) => c.enq_no || '');
+    }
+    rows = rows.map((row) => row.map((v) => (v == null ? '' : String(v))));
+    return { success: true, kind, title, cols, rows, refs, total, shown: rows.length };
+  });
+}
+
 function getReport(ctx, from, to) {
   return read(async (db) => {
     const b = await base(db), r = range(from, to);
@@ -1615,7 +1705,7 @@ const API = {
   createOrder, getOrders, updateOrderItem, markStockChecked, updateOrder, editOrderItems, getOrder,
   getAccounts: () => getAccounts(), addPayment, getSales: () => getSales(), saveCrmFollowUp,
   logWa, getTasks: () => getTasks(), markTaskDone, taskReminder,
-  getDashboard, getReport, exportAll: () => exportAll(),
+  getDashboard, getKpiList, getReport, exportAll: () => exportAll(),
   setAdminPin, checkPinOnly, saveStaff, saveSettings, saveHolidays, saveSteps, saveTemplates, saveIms, saveProducts,
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
   saveNodzo, refreshCalls: (ctx, user) => refreshCalls(ctx, user),
