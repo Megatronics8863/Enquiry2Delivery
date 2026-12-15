@@ -134,6 +134,11 @@ pre.wa{white-space:pre-wrap;background:#f1f5f9;padding:10px;border-radius:8px;fo
 #printArea{display:none}
 /* ── Purchase Order (same layout as MEGATRONICS_Purchase_Order_Format.pdf) ── */
 tr.sel td{background:#eef4ff}
+/* Dashboard: clicked card + the list under it */
+.kpi{cursor:pointer} .kpi.on{outline:3px solid var(--pr);outline-offset:-1px;box-shadow:0 4px 14px rgba(30,64,175,.18)}
+.kpipanel{background:#fff;border:1px solid #dbe3f0;border-radius:12px;padding:10px 12px;margin:-2px 0 14px}
+.kpipanel .tw{max-height:min(60vh,calc(100vh - 220px))}
+.kpipanel tr.click{cursor:pointer} .kpipanel tr.click:hover td{background:#f1f5ff}
 .po{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:13px}
 .po .poh1{text-align:center;color:#a5162c;font-size:26px;font-weight:800;letter-spacing:1px}
 .po .poadd{text-align:center;font-weight:700;font-size:11px;color:#3b0d4a;margin-top:2px}
