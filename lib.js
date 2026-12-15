@@ -105,6 +105,7 @@ const DEFAULT_SETTINGS = {
   platforms: 'Walk-in,Phone,WhatsApp,Reference,Old Customer',
   priorities: 'High,Medium,Low',
   payment_modes: 'Cash,UPI,NEFT/RTGS,Cheque,Card',
+  fms_from: '15-12-2026',      // FMS only for enquiries / orders recorded on or after this date (DD-MM-YYYY)
   work_start: '10:00', work_end: '19:00', lunch_start: '13:30', lunch_end: '14:30', weekly_off: 'Sun',
   next_ENQ: '1', next_REG: '1', next_PKG: '1', next_QT: '1', next_PO: '7',   // first PO = PO0007
   ims_url: '', ims_name_col: 'B', ims_stock_col: 'D', ims_sku_col: 'A', ims_last_sync: '', ims_last_result: '',
@@ -141,6 +142,14 @@ async function holidays(db) {
   return set;
 }
 /** The name in "I am" must be an active staff member. */
+/** "FMS from" date → epoch ms of 00:00 IST that day (0 = no limit). */
+function fmsFromMs(st) {
+  const v = String((st && st.fms_from) || '').trim();
+  if (!v) return 0;
+  const ms = parseTs(v + ' 00:00');
+  return ms && !isNaN(ms) ? ms : 0;
+}
+
 function checkUser(staff, user) {
   // Signed in → the action is ALWAYS done as the signed-in person (the name sent by the screen is ignored)
   const s = REQ.getStore();
@@ -254,7 +263,7 @@ function workHoursBetween(cal, fromMs, toMs2) {
 
 module.exports = {
   IST, pad2, nowMs, toMs, fmtTs, fmtDate, todayYmd, ymdToDmy, parseTs, toYmd, txt, num, phone10, fail, money,
-  REQ, sessionUser, actor,
+  REQ, sessionUser, actor, fmsFromMs,
   log, logNow, hist, DEFAULT_SETTINGS, settings, setSetting, listOf, staffList, holidays, checkUser,
   hashPin, pinMatches, checkPin, makeCalendar, addWork, workHoursBetween
 };
