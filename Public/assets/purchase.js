@@ -94,13 +94,12 @@ function openPoForm(){
         '<div class="f"><label>Expected date * (Stock ETA)</label><input id="poE" type="date" min="'+todayYmd()+'"></div>'+
       '</div></div>'+
       '<p>Dear Sir/ Madam, Mentioned below are the details for requested goods.</p>'+
-      '<table class="pot"><thead><tr><th>SL.NO</th><th>MODEL</th><th>QTY</th><th>GST</th><th>Rate</th><th>Net Value</th></tr></thead><tbody id="poL">'+
+      '<table class="pot"><thead><tr><th>SL.NO</th><th>MODEL</th><th>QTY</th><th>Rate</th><th>Net Value</th></tr></thead><tbody id="poL">'+
       lines.map(function(l,i){
         return '<tr><td class="c">'+(i+1)+'</td><td><b>'+esc(l.product)+'</b><div class="small muted">for '+esc(l.from.join(', '))+'</div></td>'+
           '<td><input class="pq" type="number" min="1" step="any" value="'+l.need+'" style="width:70px"></td>'+
-          '<td><select class="pg">'+[0,5,12,18,28].map(function(g){ return '<option'+(g===18?' selected':'')+'>'+g+'</option>'; }).join('')+'</select></td>'+
           '<td><input class="pr" type="number" min="0" step="any" placeholder="optional" style="width:100px"></td><td class="pn r"></td></tr>';
-      }).join('')+'</tbody><tfoot><tr><td colspan="5" class="r"><b class="pored">TOTAL</b></td><td class="r"><b id="poT">—</b></td></tr></tfoot></table>'+
+      }).join('')+'</tbody><tfoot><tr><td colspan="4" class="r"><b class="pored">TOTAL</b></td><td class="r"><b id="poT">—</b></td></tr></tfoot></table>'+
     '</div>'+
     '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn g" id="poGo">✅ Generate PO &amp; Download</button></div>','xl');
   $('poL').querySelectorAll('input,select').forEach(function(el){ el.oninput=poCalc; el.onchange=poCalc; });
@@ -127,7 +126,7 @@ function poGenerate(){
   POF.forEach(function(l,i){
     var q=trs[i].querySelector('.pq').value, r=trs[i].querySelector('.pr').value;
     if(!(parseFloat(q)>0)) bad=l.product;
-    lines.push({itemIds:l.itemIds,qty:q,gst:trs[i].querySelector('.pg').value,rate:r});
+    lines.push({itemIds:l.itemIds,qty:q,rate:r});              // no GST on the PO (Net Value = Qty × Rate)
   });
   if(bad) return toast('"'+bad+'": enter a Qty more than 0','err');
   if(!confirm('Generate the Purchase Order for '+vendor+'?\n\n'+POF.length+' line(s) · Expected '+ymdToDmy(exp)+'\nThe items will be marked "Ordered" in the order tabs.')) return;
@@ -149,16 +148,16 @@ function poHtml(p){
   var S=B.settings||{}, rows='', n=Math.max(10,p.lines.length);
   for(var i=0;i<n;i++){
     var l=p.lines[i];
-    rows+=l?'<tr><td class="c">'+(i+1)+'</td><td>'+esc(l.model)+'</td><td class="c">'+fmt(l.qty)+'</td><td class="c">'+fmt(l.gst)+'%</td>'+
+    rows+=l?'<tr><td class="c">'+(i+1)+'</td><td>'+esc(l.model)+'</td><td class="c">'+fmt(l.qty)+'</td>'+
             '<td class="r">'+(l.rate?fmt(l.rate):'')+'</td><td class="r">'+(l.net?fmt(l.net):'')+'</td></tr>'
-           :'<tr><td class="c">'+(i+1)+'</td><td></td><td></td><td></td><td></td><td></td></tr>';
+           :'<tr><td class="c">'+(i+1)+'</td><td></td><td></td><td></td><td></td></tr>';
   }
   return '<div class="po">'+poTop(S)+
     '<div class="pogrid"><div><b>TO:</b><br><b>NAME:</b> '+esc(p.vendor)+'<br><b>ADDRESS:</b> '+esc(p.address)+'<br><b>PHONE NO:</b> '+esc(p.phone)+'</div>'+
     '<div><b>PO#:</b> '+esc(p.poNo)+'<br><b>DATE:</b> '+esc(p.date)+'<br><b>BOOKING DATE:</b> '+esc(p.bookingDate)+'<br><b>EXPECTED DATE:</b> '+esc(p.expectedDate)+'</div></div>'+
     '<p>Dear Sir/ Madam, Mentioned below are the details for requested goods.</p>'+
-    '<table class="pot"><thead><tr><th>SL.NO</th><th>MODEL</th><th>QTY</th><th>GST</th><th>Rate</th><th>Net Value</th></tr></thead><tbody>'+rows+'</tbody>'+
-    '<tfoot><tr><td colspan="5" class="r"><b class="pored">TOTAL</b></td><td class="r"><b>'+(p.total?fmt(p.total):'')+'</b></td></tr></tfoot></table>'+
+    '<table class="pot"><thead><tr><th>SL.NO</th><th>MODEL</th><th>QTY</th><th>Rate</th><th>Net Value</th></tr></thead><tbody>'+rows+'</tbody>'+
+    '<tfoot><tr><td colspan="4" class="r"><b class="pored">TOTAL</b></td><td class="r"><b>'+(p.total?fmt(p.total):'')+'</b></td></tr></tfoot></table>'+
     '<div class="posign"><b>Vendor Acceptance &amp; Seal</b><b class="pored">For '+esc(S.company_name||'MEGATRONICS')+'</b></div>'+
     '<div class="pofoot"><span>'+esc(S.company_name||'MEGATRONICS')+' — Purchase Order</span><span>Page 1 of 1</span></div></div>';
 }
