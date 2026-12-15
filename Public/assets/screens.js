@@ -192,20 +192,22 @@ function drawDash(r){
   if(!$('dashBody')) return;
   (function(){
     var c=r.cards;
-    var k=function(n,l,cls,s,click){ return '<div class="kpi '+(cls||'')+'" onclick="'+(click||'')+'"><div class="n">'+n+'</div><div class="l">'+l+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>'; };
+    // kind = which list opens below when the card is clicked (page = "Open page" button in that list)
+    var k=function(n,l,cls,s,kind,page){ var key=kind+'|'; return '<div class="kpi '+(cls||'')+(KPI_OPEN===key?' on':'')+'" data-kpi="'+esc(key)+'" onclick="kpiList(\''+kind+'\',this,\'\',\''+(page||'')+'\')" title="Click: show the list · click again: close"><div class="n">'+n+'</div><div class="l">'+l+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>'; };
     var h='<div class="kpis">'+
-      k(c.customers,'Total Customers','','',"go('enq')")+k(c.enquiries,'Total Enquiries','','Open: '+c.open,"go('enq')")+
-      k(c.orders,'Total Orders','','Regular '+c.regular+' | Package '+c.package,"go('Regular')")+k(c.sales,'Total Sales','g','Delivered',"go('sales')")+
-      k(c.purchasePending,'Purchase Pending','r','Items still to order',"go('Regular')")+k(c.stockOrdered,'Stock Ordered','a','In transit – ETA to store',"go('Regular')")+
-      k(c.reachedStore,'Reached Store','g','Awaiting customer delivery',"go('Regular')")+k(c.deliveryDue,'Customer Delivery Due','r','Within 7 days',"go('Regular')")+
-      k(c.etaOverdue,'ETA Overdue','r','Stock not reached on ETA',"go('Regular')")+k(c.lost,'Lost Customers','r','',"go('enq')")+
-      k(c.tasksPending,'FMS Tasks Pending','v','All open steps',"go('tasks')")+          // next to Lost Customers
-      k(c.tasksLate,'FMS Tasks LATE','r','Past planned time',"go('tasks')")+'</div>';
+      k(c.customers,'Total Customers','','','customers','enq')+k(c.enquiries,'Total Enquiries','','Open: '+c.open,'enquiries','enq')+
+      k(c.orders,'Total Orders','','Regular '+c.regular+' | Package '+c.package,'orders','Regular')+k(c.sales,'Total Sales','g','Delivered','sales','sales')+
+      k(c.purchasePending,'Purchase Pending','r','Items still to order','purchasePending','pur')+k(c.stockOrdered,'Stock Ordered','a','In transit – ETA to store','stockOrdered','Regular')+
+      k(c.reachedStore,'Reached Store','g','Awaiting customer delivery','reachedStore','Regular')+k(c.deliveryDue,'Customer Delivery Due','r','Within 7 days','deliveryDue','Regular')+
+      k(c.etaOverdue,'ETA Overdue','r','Stock not reached on ETA','etaOverdue','Regular')+k(c.lost,'Lost Customers','r','','lost','enq')+
+      k(c.tasksPending,'FMS Tasks Pending','v','All open steps','tasksPending','tasks')+          // next to Lost Customers
+      k(c.tasksLate,'FMS Tasks LATE','r','Past planned time','tasksLate','tasks')+'</div>';
     if(r.calls){ var cl=r.calls;
-      h+='<div class="sec">📞 Calls (Nodzo)</div><div class="kpis">'+k(cl.total,'Total Calls','','',"go('enq')")+k(cl.incoming,'Incoming','g')+k(cl.outgoing,'Outgoing','v')+
-        k(cl.missed,'Missed','r')+k(cl.noAnswer,'No answer','a','Customer did not pick up')+
-        k(cl.callbackPending,'Call back pending','r',cl.callbackLate+' late now',"EF={s:'__cb',st:'',q:'',d:''};lsSet('ef',EF);go('enq')")+'</div>'; }
-    var pl=Object.keys(r.platforms).map(function(p){ return '<div class="kpi" style="border-top-color:#0ea5e9"><div class="n" style="font-size:20px">'+r.platforms[p]+'</div><div class="l">'+esc(p)+'</div></div>'; }).join('');
+      h+='<div class="sec">📞 Calls (Nodzo)</div><div class="kpis">'+k(cl.total,'Total Calls','','','calls','enq')+k(cl.incoming,'Incoming','g','','incoming','enq')+k(cl.outgoing,'Outgoing','v','','outgoing','enq')+
+        k(cl.missed,'Missed','r','','missed','enq')+k(cl.noAnswer,'No answer','a','Customer did not pick up','noAnswer','enq')+
+        k(cl.callbackPending,'Call back pending','r',cl.callbackLate+' late now','callbackPending','tasks')+'</div>'; }
+    var pl=Object.keys(r.platforms).map(function(p){ var key='platform|'+p;
+      return '<div class="kpi'+(KPI_OPEN===key?' on':'')+'" data-kpi="'+esc(key)+'" style="border-top-color:#0ea5e9" onclick="kpiList(\'platform\',this,'+jsq(p)+',\'enq\')" title="Click: show the list · click again: close"><div class="n" style="font-size:20px">'+r.platforms[p]+'</div><div class="l">'+esc(p)+'</div></div>'; }).join('');
     h+='<div class="sec">📞 Enquiries by Platform</div><div class="kpis">'+(pl||'<span class="muted">No data</span>')+'</div>';
     h+='<div class="sec">✅ FMS — who finishes on time</div><div class="tw"><table><tr><th>Person</th><th>Steps done</th><th>On time</th><th>Late</th><th>Hours late (total)</th><th>Pending now</th><th>Late now</th><th style="min-width:160px">On-time score</th></tr>'+
       (r.fms.length?r.fms.map(function(x){ return '<tr><td><b>'+esc(x.who)+'</b></td><td>'+x.done+'</td><td class="green">'+x.onTime+'</td><td class="red">'+x.late+'</td><td>'+x.delayHrs+'</td><td>'+x.pending+'</td><td>'+(x.lateNow?'<b class="red">'+x.lateNow+'</b>':0)+'</td><td>'+
@@ -213,8 +215,35 @@ function drawDash(r){
     h+='<div class="sec">👥 Staff Performance</div><div class="tw"><table><tr><th>Staff</th><th>Enquiries</th><th>WhatsApp</th><th>Regular</th><th>Package</th><th>Delivered</th><th>Lost</th></tr>'+
       (r.staff.length?r.staff.map(function(x){ return '<tr><td><b>'+esc(x.staff)+'</b></td><td>'+x.enquiries+'</td><td>'+x.wa+'</td><td>'+x.regular+'</td><td>'+x.package+'</td><td>'+x.delivered+'</td><td>'+x.lost+'</td></tr>'; }).join(''):'<tr><td colspan="7" class="muted">No data yet</td></tr>')+'</table></div>';
     $('dashBody').className=''; $('dashBody').innerHTML=h;
+    // a list that was open stays open after the Dashboard refreshes itself
+    if(KPI_OPEN){ var el=document.querySelector('.kpi[data-kpi="'+KPI_OPEN.replace(/"/g,'\\"')+'"]'); if(el){ var o=KPI_OPEN.split('|'); KPI_OPEN=null; kpiList(o[0],el,o.slice(1).join('|'),KPI_PAGE,true); } else KPI_OPEN=null; }
   })();
 }
+
+/**
+ * Click a card → the full list of what that number counts opens right below its row of cards.
+ * Click the same card again (or ✕) → the list closes. Uses the same date filter as the cards.
+ */
+var KPI_OPEN=null, KPI_PAGE='';
+function kpiList(kind,el,extra,page,keep){
+  var key=kind+'|'+(extra||'');
+  var old=$('kpiPanel'); if(old) old.remove();
+  document.querySelectorAll('.kpi.on').forEach(function(x){ x.classList.remove('on'); });
+  if(KPI_OPEN===key&&!keep){ KPI_OPEN=null; return; }          // clicked again → close
+  KPI_OPEN=key; KPI_PAGE=page||''; el.classList.add('on');
+  el.closest('.kpis').insertAdjacentHTML('afterend','<div id="kpiPanel" class="kpipanel"><div class="muted">Loading the list…</div></div>');
+  api('getKpiList',[kind,DF.from,DF.to,extra||''],function(r){
+    if(KPI_OPEN!==key||!$('kpiPanel')) return;
+    var refCol=r.cols.indexOf('Enq No.')>=0?r.cols.indexOf('Enq No.'):r.cols.indexOf('Latest Enq No.');
+    $('kpiPanel').innerHTML='<div class="bar" style="margin-bottom:6px"><b>'+esc(r.title)+'</b><span class="muted small">'+r.total+' record'+(r.total===1?'':'s')+(r.shown<r.total?' · first '+r.shown+' shown':'')+'</span><span class="sp"></span>'+
+      (KPI_PAGE?'<button class="btn l s" onclick="kpiClose();go(\''+KPI_PAGE+'\')">Open page →</button>':'')+'<button class="btn l s" onclick="kpiClose()" title="Close">✕ Close</button></div>'+
+      '<div class="tw"><table><thead><tr><th>#</th>'+r.cols.map(function(c){ return '<th>'+esc(c)+'</th>'; }).join('')+'</tr></thead><tbody>'+
+      (r.rows.length?r.rows.map(function(row,i){ var ref=r.refs[i];
+        return '<tr'+(ref?' class="click" onclick="openEnqSide('+jsq(ref)+')" title="Open '+esc(ref)+'"':'')+'><td class="muted">'+(i+1)+'</td>'+row.map(function(v,j){ return '<td'+(j===0||j===refCol?' class="nowrap"':'')+'>'+(j===0?'<b>'+esc(v)+'</b>':esc(v))+'</td>'; }).join('')+'</tr>'; }).join('')
+       :'<tr><td colspan="'+(r.cols.length+1)+'" class="muted">Nothing here.</td></tr>')+'</tbody></table></div>';
+  },null,true);
+}
+function kpiClose(){ KPI_OPEN=null; var p=$('kpiPanel'); if(p) p.remove(); document.querySelectorAll('.kpi.on').forEach(function(x){ x.classList.remove('on'); }); }
 
 // ═══════════════════════════════════════════════════════════════════
 //  MY TASKS — every person sees what to do and before when
