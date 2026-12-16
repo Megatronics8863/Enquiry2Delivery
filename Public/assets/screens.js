@@ -506,7 +506,7 @@ function stockChecked(no){ if(needMe()) return; if(!confirm('Confirm: In Store /
 var AQ='';
 function pgAcc(){
   $('app').innerHTML=head('Accounts')+'<div id="accSum"></div><div class="card"><div class="bar"><input id="aQ" placeholder="🔍 Search customer / Enq / Order…" value="'+esc(AQ)+'" style="flex:1">'+
-    '<select id="aF" onchange="drawAcc()"><option value="active">Active orders</option><option value="due" title="Active orders with a balance + orders delivered after the app started (old delivered orders: All orders)">Balance due</option><option value="all">All orders</option></select></div><div id="accList" class="muted">Loading…</div></div>';
+    '<select id="aF" onchange="drawAcc()"><option value="active">Active orders</option><option value="due" title="Active orders with a balance + orders delivered after the app started">Balance due</option><option value="all">All orders</option></select></div><div id="accList" class="muted">Loading…</div></div>';
   var t; $('aQ').oninput=function(){ clearTimeout(t); t=setTimeout(function(){ AQ=$('aQ').value.trim().toLowerCase(); drawAcc(); },250); };
   if(kept('acc')) drawAcc();
   api('getAccounts',[],function(r){ keep('acc',r.rows); if(PAGE==='acc') drawAcc(); },null,true);
@@ -518,8 +518,9 @@ function drawAcc(){
   $('accSum').innerHTML='<div class="card" style="background:var(--pr);color:#fff;display:flex;gap:20px;flex-wrap:wrap"><span>Accounts — Active Orders</span><span>Billed: <b>'+rs(sum(act,'total'))+'</b></span>'+
     '<span>Received: <b>'+rs(sum(act,'paid'))+'</b></span><span style="color:#fecaca">Balance: <b>'+rs(sum(act,'balance'))+'</b></span><span style="opacity:.8">All orders balance: <b>'+rs(sum(all,'balance'))+'</b></span></div>';
   var rows=all.filter(function(a){
+    if(a.oldDone) return false;                                   // old-sheet orders delivered before the app started: not shown in Accounts (kept in the database)
     if(f==='active'&&a.status==='Delivered') return false;
-    if(f==='due'&&(a.balance<=0||a.oldDone)) return false;   // Balance due: active orders + orders from the app's start that are delivered with money still due
+    if(f==='due'&&a.balance<=0) return false;   // Balance due: active orders + orders from the app's start that are delivered with money still due
     return !AQ||(a.customer+' '+a.orderNo+' '+a.enqNo+' '+a.phone+' '+a.status).toLowerCase().indexOf(AQ)>=0; });
   $('accList').className=''; $('accList').innerHTML='<div class="tw"><table><tr><th>Customer</th><th>Order / Enq</th><th>Status</th><th>FMS — current step</th><th class="r">Billed</th><th class="r">Received</th><th class="r">Balance</th></tr>'+
     (rows.map(function(a){ return '<tr style="cursor:pointer" onclick="openAccount('+jsq(a.orderNo)+')"><td><b>'+esc(a.customer)+'</b><div class="small muted">'+esc(a.phone)+'</div></td><td>'+esc(a.orderNo)+' · '+esc(a.enqNo)+'</td>'+
