@@ -62,12 +62,13 @@ function openEnquiryForm(enqNo,data){
     '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
       '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':(mine||officeName()||staff[0]||'')),'— Select —')+'</select></div>'+
       '<div class="f"><label>Lead Priority</label><select id="ePrio">'+opts(L.priorities,e.priority,'— Select —')+'</select></div>'+
-      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||(enqNo?'':(officeName()||mine)),'— Select —')+'</select></div>'+
+      '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||'','— Select —')+'</select></div>'+    // no default: the person must choose (required)
       '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
     '<div class="acts"><button class="btn l" onclick="closeModal()">Cancel</button><button class="btn p" id="eSave">'+(enqNo?'Save Changes':'Save Enquiry')+'</button></div>'+
     '','xl');
   ((data&&data.items)||[{product:'',qty:1,amount:''}]).forEach(addItem);
   if(!enqNo) $('ePhone').addEventListener('blur',function(){ custHistory(this.value); });
+  $('eAdded').addEventListener('change',function(){ this.classList.remove('bad'); });
   $('eSave').onclick=function(){
     if(needMe()) return;
     imsCheck();                                                   // IMS spelling for IMS products (other products allowed)
@@ -77,7 +78,7 @@ function openEnquiryForm(enqNo,data){
     if(String(p.phone).replace(/\D/g,'').length<10) return toast('Phone Number must be 10 digits','err');
     if(!p.platform) return toast('Choose the Sales Platform','err');
     if(!p.staff) return toast('Choose Staff Who Attended','err');
-    if(!p.addedBy) return toast('Choose Added By','err');
+    if(!p.addedBy){ $('eAdded').focus(); $('eAdded').classList.add('bad'); return toast('Choose "Added By" (required)','err'); }
     if(enqNo) api('updateEnquiry',[enqNo,p,me()],function(){ closeModal(); reload(); },this);
     else api('saveEnquiry',[p,me()],function(r){ closeModal(); if(PAGE==='enq'||PAGE==='dash'||PAGE==='tasks') reload(); },this);
   };
