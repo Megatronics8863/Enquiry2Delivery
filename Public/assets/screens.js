@@ -400,7 +400,7 @@ function callBadge(e){
   var h='<div class="small" title="Incoming '+c.incoming+' · Outgoing '+c.outgoing+' · Missed '+c.missed+' · No answer '+c.noAnswer+' · last '+esc(c.last)+'">📞 <b>'+c.n+'</b> call'+(c.n>1?'s':'')+
         (c.missed?' · <span class="red">'+c.missed+' missed</span>':'')+'</div>'+
         (c.last?'<div class="small muted">last call: '+esc(c.last.slice(0,5))+' '+esc(c.lastTime||c.last.slice(11))+'</div>':'');   // "last call: 12-12 01:05 PM"
-  // (no "☎ Call back" label here any more — the call-back step is in My Tasks of that person)
+  if(e.callTask){ var d=dueInfo(e.callTask); h+='<div class="bd '+(d.cls==='late'?'bad':'wn')+'" style="cursor:pointer" onclick="openEnq('+jsq(e.enqNo)+')">☎ Call back · '+esc(e.callTask.who)+(d.cls==='late'?' · LATE':'')+'</div>'; }
   return h;
 }
 function enqById(no){ var l=DATA.enq||[]; for(var i=0;i<l.length;i++) if(l[i].enqNo===no) return l[i]; return null; }
