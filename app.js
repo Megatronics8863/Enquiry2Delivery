@@ -912,10 +912,13 @@ function getAccounts() {
     const tot = {}; qT2.rows.forEach((r) => { tot[r.order_no] = Number(r.t) || 0; });
     const pays = {}; qP.rows.forEach((r) => { (pays[r.order_no] = pays[r.order_no] || []).push(payOut(r)); });
     const task = {}; qT.rows.forEach((r) => { task[r.ref_no] = E.taskOut(b, r); });
+    const from = L.fmsFromMs(b.st);
     const rows = orders.map((o) => {
       const p = pays[o.order_no] || [], paid = L.money(p.reduce((t, x) => t + x.amount, 0)), total = L.money(tot[o.order_no] || 0);
       return { orderNo: o.order_no, enqNo: o.enq_no, type: o.order_type, customer: o.customer, phone: o.phone, place: o.place, status: o.status,
-               total, paid, balance: L.money(Math.max(0, total - paid)), payments: p, task: task[o.order_no] || null };
+               total, paid, balance: L.money(Math.max(0, total - paid)), payments: p, task: task[o.order_no] || null,
+               // delivered BEFORE the app was in use ("FMS from" date, e.g. old-sheet orders) → not in "Balance due"
+               oldDone: o.status === 'Delivered' && !!from && L.toMs(o.created_at) < from };
     });
     return { success: true, rows };
   }));
