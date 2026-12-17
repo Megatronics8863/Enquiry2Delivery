@@ -266,7 +266,7 @@ async function ensureFms(ctx, b, counters) {
     const r = await withTx(async (db) => {
       // only enquiries recorded on / after the "FMS from" date (older ones never get FMS)
       const rows = (await db.query(`select e.enq_no, e.customer from mgx.enquiries e
-                                    where e.status in ('Enquiry','Quotation Sent') and e.created_at >= $1
+                                    where e.status in ('Enquiry','Quotation Sent') and e.created_at >= $1 and coalesce(e.list_note,'') = ''
                                       and not exists (select 1 from mgx.tasks t where t.flow='ENQ' and t.ref_no=e.enq_no)
                                     order by e.created_at limit 50`, [new Date(L.fmsFromMs(b.st) || 0)])).rows;
       for (const e of rows) await E.startFlow(db, b, ctx, 'ENQ', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 'Nodzo');
@@ -285,7 +285,7 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
   // latest enquiry of every phone in the batch — one trip
   const latest = {};
   // last activity = newest of: enquiry date, its last call, its last follow-up, its last change (imported old records count by their own date)
-  (await db.query(`select distinct on (e.phone) e.enq_no, e.phone, e.status, e.customer,
+  (await db.query(`select distinct on (e.phone) e.enq_no, e.phone, e.status, e.customer, coalesce(e.list_note,'') list_note,
                      greatest(e.created_at,
                               coalesce((select max(c.call_at) from mgx.calls c where c.enq_no = e.enq_no), e.created_at),
                               coalesce((select max(f.ts) from mgx.followups f where f.ref_no = e.enq_no and f.done_by not like 'Import%'), e.created_at),
@@ -312,7 +312,7 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
       enqOf[phone] = { enq_no: enqNo, status: 'Enquiry', customer: cust, isNew: true };
       startFms.push(phone);                                     // every caller is an Enquiry FMS record (deadline counted from now)
     } else {
-      enqOf[phone] = { enq_no: enq.enq_no, status: enq.status, customer: enq.customer, isNew: false };
+      enqOf[phone] = { enq_no: enq.enq_no, status: enq.status, customer: enq.customer, isNew: false, note: enq.list_note };
       counters.toExisting += calls.length;
       if (name && /^Caller \d{10}$/.test(enq.customer)) {     // first time we learn the caller's name
         await db.query("update mgx.enquiries set customer=$2, updated_at=now(), updated_by='Nodzo' where enq_no=$1", [enq.enq_no, name]);
@@ -349,6 +349,7 @@ async function saveBatch(db, ctx, b, phones, byPhone, o, counters) {
   for (const phone of phones) {
     const e = enqOf[phone];
     if (NO_FMS.indexOf(e.status) >= 0) continue;   // Window Shopper / Service Call / Internal Call → calls saved, NO FMS tasks
+    if (e.note) continue;                          // 📝 note written in the Enquiry List (not sales) → calls saved, NO FMS tasks
     if (startFms.indexOf(phone) >= 0) await E.startFlow(db, b, ctx, 'ENQ', e.enq_no, { enq_no: e.enq_no, customer: e.customer }, 'Nodzo');
     for (const c of byPhone[phone]) {
       if (c.ms < o.since) continue;
