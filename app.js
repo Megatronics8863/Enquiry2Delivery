@@ -530,7 +530,7 @@ function getQuoteData(ctx, enqNo) {
     const itemsAt = qI.rows.length ? Math.max.apply(null, qI.rows.map((r) => L.toMs(r.created_at))) : 0;
     const useEnq = !last || (qI.rows.length && itemsAt > L.toMs(last.created_at));
     return { success: true, enq: { enqNo: e.enq_no, customer: e.customer, phone: e.phone, place: e.place, status: e.status, staff: e.staff },
-             items: useEnq ? items : last.items,
+             items: useEnq ? items : last.items, fromLast: !useEnq,      // true = the lines shown ARE the last saved quotation
              lastQuote: last ? { quoteNo: last.quote_no, total: Number(last.total), at: L.fmtDate(L.toMs(last.created_at)), salesHead: last.sales_head,
                                        sent: !!sent, sentAt: sent ? L.fmtTs(L.toMs(sent)) : '' } : null };
   });
