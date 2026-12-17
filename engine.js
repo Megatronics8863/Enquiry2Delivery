@@ -255,6 +255,11 @@ async function startFlow(db, b, ctx, flow, refNo, info, user) {
     const r = (await db.query(q, [refNo])).rows[0];
     if (r && L.toMs(r.created_at) < from) return [];
   }
+  // 📝 note in the Enquiry List = "not an enquiry / sale" → no Enquiry FMS for it
+  if (flow === 'ENQ') {
+    const n = (await db.query("select coalesce(list_note,'') n from mgx.enquiries where enq_no=$1", [refNo])).rows[0];
+    if (n && n.n) return [];
+  }
   const exists = await db.query('select 1 from mgx.tasks where flow=$1 and ref_no=$2 limit 1', [flow, refNo]);
   if (exists.rowCount) return advance(db, b, ctx, flow, refNo, user);
   const t = await openTask(db, b, flow, refNo, info, 1, L.nowMs());
