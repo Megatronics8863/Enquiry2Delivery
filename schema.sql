@@ -65,6 +65,10 @@ create table if not exists mgx.enquiries (
   created_at timestamptz not null default now(), created_by text not null default '',
   updated_at timestamptz not null default now(), updated_by text not null default ''
 );
+-- 📝 note written in the Enquiry List (Items & Stock): "not an enquiry / sale" → no FMS while it is there
+alter table mgx.enquiries add column if not exists list_note text not null default '';
+alter table mgx.enquiries add column if not exists list_note_by text not null default '';
+alter table mgx.enquiries add column if not exists list_note_at timestamptz;
 create index if not exists enq_phone_idx on mgx.enquiries (phone);
 create index if not exists enq_date_idx  on mgx.enquiries (enq_date);
 
