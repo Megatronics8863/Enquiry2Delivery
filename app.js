@@ -286,6 +286,7 @@ function getEnquiries() {
       lastMs: Math.max(atMs || 0, (c && c.lastMs) || 0),
       customer: r.customer, phone: r.phone, place: r.place, platform: r.platform,
       staff: r.staff, priority: r.priority, notes: r.notes, addedBy: r.added_by, status: r.status, lostReason: r.lost_reason,
+      note: r.list_note || '', noteBy: r.list_note_by || '', noteAt: r.list_note_at ? L.fmtTs(L.toMs(r.list_note_at)) : '',   // 📝 not-sales note
       items: items[r.enq_no] || [], quoteNo: quoted[r.enq_no] || '', quoteState: qState[r.enq_no] || '', followups: fu[r.enq_no] || { n: 0, last: '' },
       waCount: wa[r.enq_no] || 0, orders: orders[r.enq_no] || [], task: task[r.enq_no] || null,
       calls: c || null, callTask: callTask[r.enq_no] || null, fromNodzo: r.created_by === 'Nodzo'
@@ -326,6 +327,60 @@ async function fixAiItems(db) {
   }
   await db.query("insert into mgx.settings(key, value, updated_by) values ('ai_fix_v2', $1, 'Update') on conflict (key) do nothing", ['done: ' + off + ' wrong items hidden']);
   if (off) console.log('[ai] clean-up: ' + off + ' wrong 🤖 items hidden');
+}
+
+/**
+ * Enquiry FMS starts again from the first step not yet done (status back to Enquiry, or 📝 note cleared).
+ * Not for enquiries recorded before "FMS from", with a 📝 note, or that already have an open step.
+ */
+async function reopenEnqFms(db, b, ctx, e, user) {
+  const enqNo = e.enq_no;
+  if ((await db.query("select 1 from mgx.tasks where flow='ENQ' and ref_no=$1 and status='Pending'", [enqNo])).rowCount) return [];
+  const cur = (await db.query("select coalesce(list_note,'') n from mgx.enquiries where enq_no=$1", [enqNo])).rows[0];
+  if (cur && cur.n) return [];
+  const last = (await db.query("select max(step_no) m from mgx.tasks where flow='ENQ' and ref_no=$1 and status in ('Done','Done (auto)')", [enqNo])).rows[0].m || 0;
+  const fmsFrom = L.fmsFromMs(b.st);                                  // recorded before "FMS from" → stays without FMS
+  if (!(b.steps.ENQ.length > last) || (fmsFrom && L.toMs(e.created_at) < fmsFrom)) return [];
+  await db.query("insert into mgx.events(ref_no, kind, done_by) values ($1,'REOPEN',$2)", [enqNo, user]);
+  const afterId = Number((await db.query('select max(id) m from mgx.events')).rows[0].m);
+  const st = b.steps.ENQ[last];
+  const r = await db.query(`insert into mgx.tasks(flow, ref_no, enq_no, customer, step_no, total_steps, what, who, how, trigger, planned, status, after_event_id)
+                            values ('ENQ',$1,$1,$2,$3,$4,$5,$6,$7,$8,$9,'Pending',$10) returning *`,
+    [enqNo, e.customer, last + 1, b.steps.ENQ.length, st.what, st.who, st.how, st.trigger, new Date(L.addWork(b.cal, L.nowMs(), st.when, st.unit)), afterId]);
+  return [E.waFor(b, ctx, r.rows[0])];
+}
+
+/**
+ * 📝 Note in the Enquiry List (Items & Stock column) — for calls / visits that are NOT an enquiry or sale.
+ * Note written  → every open Enquiry FMS + Missed Call FMS step of this enquiry is Closed, and no new ones come.
+ * Note cleared  → Enquiry FMS starts again (if the enquiry is still open).
+ * The old note is kept in the history.
+ */
+function setEnquiryNote(ctx, enqNo, note, user) {
+  return save(async (db) => {
+    const b = await base(db);
+    const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
+    enqNo = txt(enqNo, 30).toUpperCase();
+    note = txt(note, 300);
+    const e = (await db.query('select * from mgx.enquiries where enq_no=$1 for update', [enqNo])).rows[0];
+    if (!e) return fail('Enquiry ' + enqNo + ' not found.');
+    const old = e.list_note || '';
+    if (old === note) return { success: true, message: 'Note unchanged.' };
+    await db.query('update mgx.enquiries set list_note=$2, list_note_by=$3, list_note_at=now(), updated_at=now(), updated_by=$3 where enq_no=$1', [enqNo, note, user]);
+    await L.hist(db, enqNo, 'note', old, note, user);
+    let closed = 0, wa = [];
+    if (note) {
+      const before = Number((await db.query("select count(*) n from mgx.tasks where ref_no=$1 and flow in ('ENQ','CALL') and status='Pending'", [enqNo])).rows[0].n);
+      await E.closeOpen(db, b, 'ENQ', enqNo, user, 'Note (not an enquiry / sale): ' + note);
+      await E.closeOpen(db, b, 'CALL', enqNo, user, 'Note (not an enquiry / sale): ' + note);
+      closed = before;
+    } else if (['Enquiry', 'Quotation Sent'].indexOf(e.status) >= 0) {
+      wa = await reopenEnqFms(db, b, ctx, Object.assign({}, e, { list_note: '' }), user);
+    }
+    await L.log(db, ctx, note ? 'ENQ_NOTE' : 'ENQ_NOTE_CLEARED', enqNo + (note ? ' | ' + note : '') + (closed ? ' | ' + closed + ' FMS step(s) closed' : ''), user);
+    return { success: true, message: note ? 'Note saved — no FMS for ' + enqNo + (closed ? ' (' + closed + ' open step' + (closed === 1 ? '' : 's') + ' closed)' : '') + '.'
+                                         : 'Note removed — ' + enqNo + (wa.length ? ' is back in the Enquiry FMS.' : '.'), wa };
+  });
 }
 
 /** epoch ms → "01:05 PM" (IST). '' when there is no real time (old-sheet rows saved at 00:00). */
@@ -419,18 +474,7 @@ function setEnquiryStatus(ctx, enqNo, status, reason, user) {
       await E.closeOpen(db, b, 'ENQ', enqNo, user, 'Status: ' + status + ' (no FMS)');
       await E.closeOpen(db, b, 'CALL', enqNo, user, 'Status: ' + status + ' (no FMS)');
     } else if (e.status === 'Lost Customer' || NO_FMS.indexOf(e.status) >= 0) {
-      // re-opened: start the flow again from the first step not yet done
-      const last = (await db.query("select max(step_no) m from mgx.tasks where flow='ENQ' and ref_no=$1 and status in ('Done','Done (auto)')", [enqNo])).rows[0].m || 0;
-      const fmsFrom = L.fmsFromMs(b.st);                                  // recorded before "FMS from" → stays without FMS
-      if (b.steps.ENQ.length > last && !(fmsFrom && L.toMs(e.created_at) < fmsFrom)) {
-        await db.query("insert into mgx.events(ref_no, kind, done_by) values ($1,'REOPEN',$2)", [enqNo, user]);
-        const afterId = Number((await db.query('select max(id) m from mgx.events')).rows[0].m);
-        const st = b.steps.ENQ[last];
-        const r = await db.query(`insert into mgx.tasks(flow, ref_no, enq_no, customer, step_no, total_steps, what, who, how, trigger, planned, status, after_event_id)
-                                  values ('ENQ',$1,$1,$2,$3,$4,$5,$6,$7,$8,$9,'Pending',$10) returning *`,
-          [enqNo, e.customer, last + 1, b.steps.ENQ.length, st.what, st.who, st.how, st.trigger, new Date(L.addWork(b.cal, L.nowMs(), st.when, st.unit)), afterId]);
-        wa = [E.waFor(b, ctx, r.rows[0])];
-      }
+      wa = await reopenEnqFms(db, b, ctx, e, user);
     } else {
       wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
     }
@@ -1643,6 +1687,10 @@ async function seed() {
         console.log('[fms] FMS from ' + st0.fms_from + ': ' + n + ' old open steps closed');
       }
     }
+    // v4.1: 📝 Enquiry List note ("not an enquiry / sale" → no FMS)
+    await db.query("alter table mgx.enquiries add column if not exists list_note text not null default ''");
+    await db.query("alter table mgx.enquiries add column if not exists list_note_by text not null default ''");
+    await db.query('alter table mgx.enquiries add column if not exists list_note_at timestamptz');
     // v3.8: personal sign-in — username + password hash on staff
     await db.query("alter table mgx.staff add column if not exists username text not null default ''");
     await db.query("alter table mgx.staff add column if not exists pass_hash text not null default ''");
@@ -1708,6 +1756,7 @@ const API = {
   createOrder, getOrders, updateOrderItem, markStockChecked, updateOrder, editOrderItems, getOrder,
   getAccounts: () => getAccounts(), addPayment, getSales: () => getSales(), saveCrmFollowUp,
   logWa, getTasks: () => getTasks(), markTaskDone, taskReminder,
+  setEnquiryNote,
   getDashboard, getKpiList, getReport, exportAll: () => exportAll(),
   setAdminPin, checkPinOnly, saveStaff, saveSettings, saveHolidays, saveSteps, saveTemplates, saveIms, saveProducts,
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
