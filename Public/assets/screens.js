@@ -348,16 +348,58 @@ function pgEnq(){
     '<input id="efD" type="date" value="'+esc(EF.d)+'" onchange="efSet()" title="Date — shows enquiries made OR called on this day">'+
     '<select id="efO" onchange="efSet()" title="Order of the list"><option value="">Latest call first</option><option value="enq"'+(EF.o==='enq'?' selected':'')+'>Enquiry date (newest first)</option></select>'+
     '<input id="efQ" placeholder="🔍 Name / phone / ENQ…" value="'+esc(EF.q)+'" style="flex:1;min-width:200px"></div>'+
+    '<div id="enqLock"></div>'+
     '<div class="tw"><table><thead><tr><th>Enq No.</th><th>Date &amp; Time</th><th>Customer</th><th>Phone</th><th class="hide-m">Platform</th><th class="hide-m" style="min-width:105px">Staff</th>'+
     '<th style="min-width:200px">Items &amp; Stock</th><th>Quote</th><th>Follow Up</th><th>Cust WA</th><th>Status</th><th>Action</th></tr></thead><tbody id="enqBody"><tr><td colspan="12" class="muted">Loading…</td></tr></tbody></table></div>'+
     '<div id="enqMore"></div></div>';
   var t; $('efQ').oninput=function(){ clearTimeout(t); t=setTimeout(efSet,250); };
-  if(kept('enq')) drawEnq();
-  api('getEnquiries',[],function(r){ keep('enq',r.rows); drawEnq(); },null,true);
+  if(!ENQ_PASS&&kept('enqT')) drawEnq();                 // instant: last TODAY list (the full list is never stored on the device)
+  else if(ENQ_PASS&&ENQ_ALL) { DATA.enq=ENQ_ALL; drawEnq(); }
+  loadEnq();
 }
+/**
+ * ENQUIRY LIST PASSWORD: the list shows TODAY only (recorded today or called today).
+ * 🔓 Show all + the password (Setup → Admin PIN) → the full list, kept ONLY in this window's memory
+ * (never saved on the device); locks again with 🔒 Lock, a page reload, or 10 minutes not used.
+ */
+var ENQ_PASS='', ENQ_ALL=null, ENQ_INFO={hidden:0};
+try{ localStorage.removeItem('mgx_d_enq'); }catch(e){}   // old versions kept the full list on the device → removed
+function loadEnq(refresh){
+  api('getEnquiries',[ENQ_PASS,!!refresh],function(r){
+    if(r.relocked) { ENQ_PASS=''; ENQ_ALL=null; toast('🔒 Enquiry List locked again (password was changed)','info'); }
+    ENQ_INFO={hidden:r.hidden||0,unlocked:!!r.unlocked};
+    if(r.unlocked){ ENQ_ALL=r.rows; DATA.enq=r.rows; } else { ENQ_ALL=null; keep('enqT',r.rows); DATA.enq=r.rows; }
+    if(PAGE==='enq') drawEnq();
+  },null,true);
+}
+function enqUnlock(){
+  if(needMe()) return;
+  openSmall('<div class="mh"><h2>🔓 Show all enquiries</h2><button class="x" onclick="closeSmall()">✕</button></div>'+
+    '<p class="muted small" style="margin-top:0">Older enquiries are protected. Enter the Enquiry List password.</p>'+
+    '<div class="f"><label>Password</label><input id="enqPw" type="password" maxlength="20" autocomplete="new-password" data-lpignore="true"></div>'+
+    '<div class="acts"><button class="btn l" onclick="closeSmall()">Cancel</button><button class="btn p" id="enqPwGo">🔓 Show all</button></div>');
+  var go=function(){
+    var pw=$('enqPw').value; if(!pw) return toast('Enter the password','err');
+    api('getEnquiries',[pw,false],function(r){
+      if(!r.unlocked) return toast('Wrong password','err');
+      ENQ_PASS=pw; PIN_LAST=Date.now(); ENQ_ALL=r.rows; DATA.enq=r.rows; ENQ_INFO={hidden:0,unlocked:true};
+      closeSmall(); toast('🔓 Showing all '+r.rows.length+' enquiries','ok'); drawEnq();
+    },$('enqPwGo'),true);
+    $('enqPw').value='';
+  };
+  $('enqPwGo').onclick=go; $('enqPw').onkeydown=function(e){ if(e.key==='Enter') go(); }; $('enqPw').focus();
+}
+function enqLock(){ ENQ_PASS=''; ENQ_ALL=null; DATA.enq=kept('enqT')||[]; ENQ_INFO={hidden:ENQ_INFO.hidden,unlocked:false}; drawEnq(); loadEnq(); toast('🔒 Showing today only','info'); }
+// 10 minutes without a click / key → locked again
+setInterval(function(){ if(ENQ_PASS&&Date.now()-PIN_LAST>10*60000){ enqLock(); } },30000);
 function efSet(){ EF={s:$('efS').value,st:$('efSt').value,q:$('efQ').value.trim().toLowerCase(),d:$('efD').value,o:$('efO')?$('efO').value:''}; lsSet('ef',EF); SHOW=150; drawEnq(); }
 function drawEnq(){
   if(!$('enqBody')) return;
+  // 🔒 today only / 🔓 all — the bar above the list
+  $('enqLock').innerHTML=ENQ_PASS
+    ?'<div class="lockbar open">🔓 Showing <b>all enquiries</b> <span class="sp"></span><button class="btn l s" onclick="enqLock()">🔒 Lock (today only)</button></div>'
+    :'<div class="lockbar">🔒 Showing <b>today\'s enquiries</b> only (recorded or called today)'+(ENQ_INFO.hidden?' · '+ENQ_INFO.hidden+' older enquiries hidden':'')+
+     ' <span class="sp"></span><button class="btn p s" onclick="enqUnlock()">🔓 Show all enquiries</button></div>';
   var rows=(DATA.enq||[]).filter(function(e){
     if(EF.s==='__open'&&['Enquiry','Quotation Sent'].indexOf(e.status)<0) return false;
     if(EF.s==='__cb'&&!e.callTask) return false;
@@ -584,7 +626,7 @@ function crmWa(no){
 setInterval(function(){
   if(!B||document.hidden||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
   if(editingRow()) return;
-  if(PAGE==='enq') api('getEnquiries',[],function(r){ keep('enq',r.rows); if(PAGE==='enq') drawEnq(); },null,true);
+  if(PAGE==='enq') loadEnq(true);
   else if(PAGE==='tasks') api('getTasks',[],function(r){ TASKS=r; lsSet('d_tasks',r); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
   else refreshTaskCount();
 },60000);
@@ -603,7 +645,7 @@ function verTick(){
     var changed=LAST_VER!==null&&r.v!==LAST_VER; LAST_VER=r.v;
     if(!changed||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
     if(editingRow()) { LAST_VER=null; return; }   // someone is changing a row → try again next time
-    if(PAGE==='enq') api('getEnquiries',[],function(x){ keep('enq',x.rows); if(PAGE==='enq') drawEnq(); },null,true);
+    if(PAGE==='enq') loadEnq(true);
     else if(PAGE==='tasks') api('getTasks',[],function(x){ TASKS=x; lsSet('d_tasks',x); if(PAGE==='tasks') drawTasks(); countTasks(); },null,true);
     else refreshTaskCount();
   });
