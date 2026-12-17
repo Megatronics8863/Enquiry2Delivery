@@ -131,7 +131,7 @@ function getBoot(ctx) {
   return read(async (db) => {
     const [b, tplRows] = await Promise.all([base(db),
       db.query("select id, name, items, source from mgx.quote_templates where active order by case when source='sheet' then 0 else 1 end, id")]);
-    const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash' && k !== 'nz_hook_token') pub[k] = b.st[k]; });
+    const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash' && k !== 'nz_hook_token' && k !== 'enq_pass_hash') pub[k] = b.st[k]; });
     const triggers = {};
     Object.keys(E.FLOWS).forEach((f) => { triggers[f] = Object.keys(E.trigSet(f)).map((k) => ({ key: k, label: E.trigSet(f)[k].label })); });
     const templates = tplRows.rows.map((r) => ({ id: Number(r.id), name: r.name, items: r.items, source: r.source }));
@@ -246,7 +246,70 @@ function updateEnquiry(ctx, enqNo, p, user) {
 }
 
 /** Enquiry List rows (newest first) with items + stock, quoted?, follow-ups and current FMS task. */
-function getEnquiries() {
+// ═══════════════════════════════════════════════════════════════════
+//  ENQUIRY LIST PASSWORD — the list shows TODAY only; the full list needs the password
+//  (default 8863, changed in Setup → Admin PIN). Only a one-way hash is stored.
+// ═══════════════════════════════════════════════════════════════════
+const crypto = require('crypto');
+const ENQ_TRIES = new Map(), ENQ_OK = new Map();
+/** Is this the Enquiry List password? Wrong 5 times → blocked 10 minutes (per device / IP). Good answers remembered 10 min. */
+async function enqPassOk(db, ctx, pass) {
+  pass = String(pass == null ? '' : pass).slice(0, 40);
+  const k = (ctx && ctx.ip) || '?', t = ENQ_TRIES.get(k);
+  if (t && t.until > L.nowMs()) return fail('Too many wrong passwords. Try again after ' + Math.ceil((t.until - L.nowMs()) / 60000) + ' minutes.');
+  const st = await L.settings(db);
+  const h = st.enq_pass_hash || ENQ_DEFAULT_HASH;
+  const key = crypto.createHash('sha256').update(pass + '|' + h).digest('hex');
+  const c = ENQ_OK.get(key);
+  if (c && c > L.nowMs()) return { success: true };
+  if (!pass || !L.pinMatches(pass, h)) {
+    const x = ENQ_TRIES.get(k) || { n: 0, until: 0 };
+    x.n++; if (x.n >= 5) { x.until = L.nowMs() + 10 * 60000; x.n = 0; }
+    ENQ_TRIES.set(k, x);
+    await L.logNow(ctx, 'WRONG_ENQ_PASSWORD', 'Wrong Enquiry List password', L.sessionUser() || '');
+    return fail('Wrong password.');
+  }
+  ENQ_TRIES.delete(k);
+  ENQ_OK.set(key, L.nowMs() + 10 * 60000);
+  return { success: true };
+}
+const ENQ_DEFAULT_HASH = L.hashPin('8863');
+
+/**
+ * Enquiry List. Without the password → only TODAY: enquiries recorded today + older ones whose customer called today.
+ * With the right password → every enquiry (unlocked: true).
+ */
+async function getEnquiries(ctx, pass, refresh) {
+  const all = await getAllEnquiries();
+  if (!all.success) return all;
+  let relocked = false;
+  if (pass) {
+    const c = await read((db) => enqPassOk(db, ctx, pass));
+    if (c.success) {
+      if (!refresh && ctx && ctx.ip) await L.logNow(ctx, 'ENQ_LIST_UNLOCKED', 'Full Enquiry List opened', L.sessionUser() || '').catch(() => {});
+      return { success: true, rows: all.rows, unlocked: true, hidden: 0 };
+    }
+    if (!refresh) return c;                 // typed in the 🔓 box → show the error
+    relocked = true;                        // automatic refresh with an old password (changed in Setup) → back to today only
+  }
+  const today = L.fmtDate(L.nowMs());
+  const rows = all.rows.filter((r) => r.date === today || (r.calls && String(r.calls.last || '').slice(0, 10) === today));
+  return { success: true, rows, unlocked: false, relocked, hidden: all.rows.length - rows.length, today };
+}
+/** Change the Enquiry List password (Admin PIN needed). */
+function setEnqPassword(ctx, pin, newPass, user) {
+  return saveSetup(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    newPass = String(newPass == null ? '' : newPass);
+    if (!/^\S{4,20}$/.test(newPass)) return fail('Password must be 4 to 20 characters, no spaces.');
+    await L.setSetting(db, 'enq_pass_hash', L.hashPin(newPass), user);
+    ENQ_OK.clear();
+    await L.log(db, ctx, 'ENQ_PASSWORD', 'Enquiry List password changed', user);
+    return { success: true, message: 'Enquiry List password changed.' };
+  });
+}
+
+function getAllEnquiries() {
   return cached('enquiries', () => read(async (db) => {
     // all 9 loads at the same time (one wait instead of nine)
     const [b, sm, qE, qI, qQ, qF, qW, qO, qT] = await Promise.all([base(db), stockMap(db),
@@ -1750,13 +1813,13 @@ async function seed() {
  */
 const API = {
   getBoot, getProducts, refreshStock: (ctx, user) => refreshStock(ctx, user),
-  saveEnquiry, updateEnquiry, getEnquiries: () => getEnquiries(), getEnquiry, customerHistory, setEnquiryStatus, saveFollowUp, getFollowUps,
+  saveEnquiry, updateEnquiry, getEnquiries: (ctx, pass, refresh) => getEnquiries(ctx, pass, refresh), getEnquiry, customerHistory, setEnquiryStatus, saveFollowUp, getFollowUps,
   getQuoteData, saveQuotation, markQuoteSent,
   getPurchase, createPO,
   createOrder, getOrders, updateOrderItem, markStockChecked, updateOrder, editOrderItems, getOrder,
   getAccounts: () => getAccounts(), addPayment, getSales: () => getSales(), saveCrmFollowUp,
   logWa, getTasks: () => getTasks(), markTaskDone, taskReminder,
-  setEnquiryNote,
+  setEnquiryNote, setEnqPassword,
   getDashboard, getKpiList, getReport, exportAll: () => exportAll(),
   setAdminPin, checkPinOnly, saveStaff, saveSettings, saveHolidays, saveSteps, saveTemplates, saveIms, saveProducts,
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
