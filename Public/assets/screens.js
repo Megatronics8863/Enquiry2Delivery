@@ -365,7 +365,7 @@ function drawEnq(){
     if(EF.s&&EF.s.charAt(0)!=='_'&&e.status!==EF.s) return false;
     if(EF.st&&e.staff!==EF.st) return false;
     if(EF.d){ var dd=ymdToDmy(EF.d); if(e.date!==dd&&!(e.calls&&(e.calls.days||[]).indexOf(dd)>=0)) return false; }
-    if(EF.q&&(e.enqNo+' '+e.customer+' '+e.phone+' '+e.place).toLowerCase().indexOf(EF.q)<0) return false;
+    if(EF.q&&(e.enqNo+' '+e.customer+' '+e.phone+' '+e.place+' '+(e.note||'')).toLowerCase().indexOf(EF.q)<0) return false;
     return true;
   });
   // order: latest call first (server order) or by enquiry date-time
@@ -377,7 +377,10 @@ function drawEnq(){
 }
 function enqRow(e){
   var closed=['Ordered','Delivered','Lost Customer'].indexOf(e.status)>=0;
-  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+aiTag(i)+'</div>'; }).join('');
+  var items=e.items.map(function(i){ return '<div><b>'+esc(i.product)+'</b> <span class="muted">x'+fmt(i.qty)+'</span> '+stockBadge(i.product,i.stock)+aiTag(i)+'</div>'; }).join('')+
+    // 📝 note (not an enquiry / sale → no FMS) — click to write / change / remove
+    (e.note?'<div class="enqnote" onclick="enqNote('+jsq(e.enqNo)+')" title="By '+esc(e.noteBy)+' · '+esc(e.noteAt)+' — click to change or remove">📝 '+esc(e.note)+' <span class="nofms-tag">no FMS</span></div>'
+           :'<button class="btn l s notebtn" onclick="enqNote('+jsq(e.enqNo)+')" title="For calls / visits that are not an enquiry or sale — no FMS while the note is there">📝 Note</button>');
   var status=closed?'<span class="bd '+(e.status==='Lost Customer'?'bad':'ok')+'">'+(e.status==='Lost Customer'?'✖ Lost':'📦 '+esc(e.status))+'</span>'+(e.orders.length?'<div class="small">'+e.orders.map(esc).join(', ')+'</div>':''):
     '<select class="'+(NOFMS.indexOf(e.status)>=0?'nofms':'')+'" onchange="enqStatus('+jsq(e.enqNo)+',this)" title="'+(NOFMS.indexOf(e.status)>=0?'No FMS for this customer':'')+'">'+opts(['Enquiry','Quotation Sent','Lost Customer'].concat(NOFMS),e.status)+'</select>'+
     (NOFMS.indexOf(e.status)>=0?'<div class="small muted">no FMS</div>':'');
@@ -404,6 +407,21 @@ function callBadge(e){
   return h;
 }
 function enqById(no){ var l=DATA.enq||[]; for(var i=0;i<l.length;i++) if(l[i].enqNo===no) return l[i]; return null; }
+/**
+ * 📝 Note in Items & Stock: for calls / visits that are NOT an enquiry or sale (address, service question, personal…).
+ * With a note → no Enquiry FMS and no Missed Call FMS for this enquiry. Empty the note → FMS starts again.
+ */
+function enqNote(no){
+  if(needMe()) return;
+  var e=((DATA.enq||[]).filter(function(x){ return x.enqNo===no; })[0])||{}, cur=e.note||'';
+  var v=prompt((cur?'Change the note for ':'Note for ')+no+(e.customer?' ('+e.customer+')':'')+
+    '\n\nUse this when the call / visit is NOT an enquiry or sale.\nWhile a note is here, FMS does not count this enquiry (open steps are closed).'+
+    (cur?'\n\nEmpty the box and press OK to remove the note (FMS starts again).':''),cur);
+  if(v===null) return;                                   // Cancel
+  v=v.trim(); if(v.length>300) return toast('Note: maximum 300 characters','err');
+  if(v===cur) return;
+  api('setEnquiryNote',[no,v,me()],function(){ reload(); });
+}
 /** Not real customers: no Enquiry FMS and no Missed Call FMS while the enquiry has one of these. */
 var NOFMS=['Window Shopper','Service Call','Internal Call'];
 function enqStatus(no,sel){
