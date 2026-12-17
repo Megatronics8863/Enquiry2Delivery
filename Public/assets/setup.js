@@ -14,7 +14,7 @@ function pgSetup(){
     $('pinGo').onclick=go2; $('pinIn').onkeydown=function(e){ if(e.key==='Enter') go2(); }; $('pinIn').value=''; $('pinIn').focus();
     return;
   }
-  var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['nodzo','📞 Nodzo Calls'],['imp','📥 Import old data'],['pin','🔑 Admin PIN']];
+  var tabs=[['steps','✅ FMS Steps'],['staff','👥 Staff'],['company','🏢 Company & Lists'],['hours','⏰ Hours, Holidays & Numbers'],['tpl','📋 Quote Templates'],['ims','📦 IMS Stock & Products'],['nodzo','📞 Nodzo Calls'],['imp','📥 Import old data'],['pin','🔑 Admin PIN & Passwords']];
   $('app').innerHTML=head('Setup','<button class="btn l s" onclick="PIN=\'\';pgSetup()">🔒 Lock</button>')+
     '<div class="tabs">'+tabs.map(function(t){ return '<button class="'+(STAB===t[0]?'on':'')+'" onclick="STAB=\''+t[0]+'\';lsSet(\'stab\',STAB);pgSetup()">'+t[1]+'</button>'; }).join('')+'</div><div id="sBody" class="card"></div>';
   ({steps:setSteps,staff:setStaff,company:setCompany,hours:setHours,tpl:setTpl,ims:setIms,nodzo:setNodzo,imp:setImport,pin:setPin}[STAB]||setSteps)();
@@ -36,6 +36,18 @@ function setPin(){
     '<div class="acts"><button class="btn p" id="cpGo">Change PIN</button></div></div>';
   $('cpGo').onclick=function(){ var n=$('np').value; if(!/^\d{4,8}$/.test(n)) return toast('PIN must be 4 to 8 digits','err');
     api('setAdminPin',[$('op').value,n,me()||'Admin'],function(){ PIN=n; },this); };
+  // 🔒 Enquiry List password (to see enquiries older than today) — default 8863
+  $('sBody').insertAdjacentHTML('beforeend','<div style="max-width:420px;margin-top:26px;border-top:1px solid #e5e7eb;padding-top:14px">'+
+    '<h3 style="margin:0 0 4px">🔒 Enquiry List password</h3><p class="muted small" style="margin:0 0 8px">The Enquiry List shows only today\'s enquiries. This password shows all of them. (First password: 8863)</p>'+
+    '<div class="f"><label>New password (4–20 characters, no spaces)</label><input id="ep1" type="password" maxlength="20" autocomplete="new-password" data-lpignore="true"></div>'+
+    '<div class="f" style="margin-top:8px"><label>Type it again</label><input id="ep2" type="password" maxlength="20" autocomplete="new-password" data-lpignore="true"></div>'+
+    '<div class="acts"><button class="btn p" id="epGo">Change Enquiry List password</button></div></div>');
+  $('epGo').onclick=function(){
+    var a=$('ep1').value, b=$('ep2').value;
+    if(!/^\S{4,20}$/.test(a)) return toast('Password must be 4 to 20 characters, no spaces','err');
+    if(a!==b) return toast('The two passwords are not the same','err');
+    api('setEnqPassword',[PIN,a,me()||'Admin'],function(){ $('ep1').value=''; $('ep2').value=''; },this);
+  };
 }
 
 // ── FMS steps: WHO / WHAT / WHEN / HOW / Done when ────────────────────
@@ -128,6 +140,8 @@ function setHours(){
   };
   $('sBody').innerHTML='<div class="sec" style="margin-top:0">Working hours (deadlines count only these)</div><div class="fg">'+t('work_start','Work starts')+t('work_end','Work ends')+t('lunch_start','Lunch from')+t('lunch_end','Lunch to')+'</div>'+
     '<div class="f" style="margin-top:8px"><label>Weekly off</label><div>'+days.map(function(d){ return '<label style="margin-right:10px"><input type="checkbox" class="woff" value="'+d+'"'+(off.indexOf(d)>=0?' checked':'')+'> '+d+'</label>'; }).join('')+'</div></div>'+
+    '<div class="f" style="margin-top:8px;max-width:420px"><label>FMS from date (entries recorded before this date get no FMS steps)</label><input id="h_fms_from" type="date" value="'+esc(dmyToYmd(s.fms_from||''))+'"></div>'+
+    '<div class="small muted">Changing it to a later date closes the open FMS steps of older entries (marked Closed, never deleted). Closed steps are not opened again if you move it back.</div>'+
     '<div class="acts"><button class="btn p" id="hSave">💾 Save hours</button></div>'+
     '<div class="sec">Holidays (skipped in deadlines)</div><div class="tw"><table><tr><th>Date</th><th>Description</th><th></th></tr><tbody id="holT"></tbody></table></div>'+
     '<div class="acts" style="justify-content:space-between"><button class="btn l" id="holAdd">+ Add holiday</button><button class="btn p" id="holSave">💾 Save holidays</button></div>'+
@@ -137,7 +151,8 @@ function setHours(){
   drawHol();
   $('holAdd').onclick=function(){ hol.push({date:todayYmd(),desc:''}); drawHol(); };
   $('hSave').onclick=function(){
-    var v={work_start:$('h_work_start').value,work_end:$('h_work_end').value,lunch_start:$('h_lunch_start').value,lunch_end:$('h_lunch_end').value,weekly_off:[]};
+    var v={work_start:$('h_work_start').value,work_end:$('h_work_end').value,lunch_start:$('h_lunch_start').value,lunch_end:$('h_lunch_end').value,weekly_off:[],fms_from:$('h_fms_from').value?ymdToDmy($('h_fms_from').value):''};
+    if(v.fms_from!==(B.settings.fms_from||'')&&!confirm('FMS from '+(v.fms_from||'(no date)')+'?\n\nOpen FMS steps of enquiries / orders recorded before this date will be closed.')) return;
     document.querySelectorAll('.woff').forEach(function(c){ if(c.checked) v.weekly_off.push(c.value); });
     api('saveSettings',[PIN,v,me()||'Admin'],function(){ rebootSetup(); },this);
   };
