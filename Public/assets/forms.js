@@ -60,7 +60,7 @@ function openEnquiryForm(enqNo,data){
     '<div class="sec">B. Item Description</div><div class="tw"><table><thead><tr><th>Sl</th><th>Product Name</th><th>Qty</th><th>Amount (₹)</th><th>Total (₹)</th><th>Stock</th><th>Notes</th><th></th></tr></thead><tbody id="itBody"></tbody></table></div><div id="itGrand" class="r" style="margin-top:6px"></div>'+
       '<button class="btn l s" style="margin-top:6px" onclick="addItem()">+ Add Item</button>'+
     '<div class="sec">C. Staff &amp; Priority</div><div class="fg">'+
-      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||(enqNo?'':(mine||officeName()||staff[0]||'')),'— Select —')+'</select></div>'+
+      '<div class="f"><label>Staff Who Attended <span class="req">*</span></label><select id="eStaff">'+opts(staff,e.staff||'','— Select —')+'</select></div>'+    // no default: the person chooses (required)
       '<div class="f"><label>Lead Priority</label><select id="ePrio">'+opts(L.priorities,e.priority,'— Select —')+'</select></div>'+
       '<div class="f"><label>Added By <span class="req">*</span></label><select id="eAdded">'+opts(staff,e.addedBy||'','— Select —')+'</select></div>'+    // no default: the person must choose (required)
       '<div class="f full"><label>Additional Notes</label><textarea id="eNotes" maxlength="1000">'+esc(e.notes||'')+'</textarea></div></div>'+
@@ -69,6 +69,7 @@ function openEnquiryForm(enqNo,data){
   ((data&&data.items)||[{product:'',qty:1,amount:''}]).forEach(addItem);
   if(!enqNo) $('ePhone').addEventListener('blur',function(){ custHistory(this.value); });
   $('eAdded').addEventListener('change',function(){ this.classList.remove('bad'); });
+  $('eStaff').addEventListener('change',function(){ this.classList.remove('bad'); });
   $('eSave').onclick=function(){
     if(needMe()) return;
     imsCheck();                                                   // IMS spelling for IMS products (other products allowed)
@@ -77,7 +78,7 @@ function openEnquiryForm(enqNo,data){
     if(!p.customer.trim()) return toast('Customer Name is required','err');
     if(String(p.phone).replace(/\D/g,'').length<10) return toast('Phone Number must be 10 digits','err');
     if(!p.platform) return toast('Choose the Sales Platform','err');
-    if(!p.staff) return toast('Choose Staff Who Attended','err');
+    if(!p.staff){ $('eStaff').focus(); $('eStaff').classList.add('bad'); return toast('Choose "Staff Who Attended" (required)','err'); }
     if(!p.addedBy){ $('eAdded').focus(); $('eAdded').classList.add('bad'); return toast('Choose "Added By" (required)','err'); }
     if(enqNo) api('updateEnquiry',[enqNo,p,me()],function(){ closeModal(); reload(); },this);
     else api('saveEnquiry',[p,me()],function(r){ closeModal(); if(PAGE==='enq'||PAGE==='dash'||PAGE==='tasks') reload(); },this);
@@ -184,7 +185,7 @@ function openQuote(no){
     var tpl=B.templates.length?'<select id="qTpl" onchange="applyTpl(this.value)"><option value="">📋 Standard quotation (template)…</option>'+B.templates.map(function(t){ return '<option value="'+t.id+'">'+esc(t.name)+'</option>'; }).join('')+'</select>':'';
     openModal('<div class="mh"><h2>📄 Quotation — '+esc(r.enq.enqNo)+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
       (r.lastQuote?'<div class="alert info">Last saved: <b>'+esc(r.lastQuote.quoteNo)+'</b> ('+rs(r.lastQuote.total)+', '+esc(r.lastQuote.at)+'). Saving again makes a new quotation number.</div>':'')+
-      '<div class="bar">'+tpl+'<span class="sp"></span><button class="btn g" id="qSave">💾 Save</button><button class="btn p" onclick="printQuote()">🖨 Save as PDF</button><button class="btn w" onclick="quoteWa()">💬 WhatsApp</button><button class="btn" id="qSent"></button></div>'+
+      '<div class="bar">'+tpl+'<span class="sp"></span><button class="btn g" id="qSave">💾 Save</button><button class="btn p" onclick="printQuote()">🖨 Save as PDF</button><button class="btn w" id="qWaBtn" onclick="quoteWa()" title="Opens WhatsApp and downloads the quotation PDF to attach">💬 WhatsApp</button><button class="btn" id="qSent"></button></div>'+
       '<div id="qState" style="margin:6px 0"></div>'+
       '<div class="qbox" id="qBox"><div class="co">'+esc(s.company_name)+'</div><div class="addr">'+esc(s.company_address)+'</div>'+
       '<div class="meta"><b>GSTIN: '+esc(s.company_gstin)+'</b><b>MOB: '+esc(s.company_mobile)+'</b></div><div class="qt">QUOTATION</div>'+
@@ -200,9 +201,8 @@ function openQuote(no){
       '<div class="sign">FOR '+esc(s.company_name)+'<br><br><br>(AUTHORISED SIGNATURE)</div></div>','md');
     (r.items||[]).forEach(qAdd); if(!(r.items||[]).length) qAdd();
     qShowState(r.lastQuote?(r.lastQuote.sent?'sent':'draft'):'',r.lastQuote&&r.lastQuote.sentAt);
-    $('qSave').onclick=function(){
-      api('saveQuotation',[r.enq.enqNo,qItems(),me(),$('qHead').value],function(x){ $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; qShowState('draft'); if(PAGE==='enq'||PAGE==='tasks') reload(); },this);
-    };
+    QD.snap=r.lastQuote&&r.fromLast?qSnap():null;          // what the last saved quotation looks like (null = not saved yet)
+    $('qSave').onclick=function(){ qSaveNow(this); };
     // ✅ Sent: the saved quotation went to the customer → green "Quoted" in the Enquiry List
     $('qSent').onclick=function(){
       if(QD.state==='') return toast('Save the quotation first, then press Sent','err');
@@ -238,8 +238,19 @@ function applyTpl(id){
   if(!confirm('Replace the lines with template "'+t.name+'"?')){ $('qTpl').value=''; return; }
   $('qBody').innerHTML=''; t.items.forEach(qAdd); toast('Template "'+t.name+'" loaded — check rates and press Save','ok');
 }
-/** Print / Save as PDF: a clean copy of the quotation without input boxes. */
-function printQuote(){
+/** Lines + Sales Head as text: to know if the quotation changed since it was saved. */
+function qSnap(){ return JSON.stringify([qItems(),$('qHead').value]); }
+/** Save the quotation (new QT number); then() runs after a good save. */
+function qSaveNow(btn,then){
+  if(needMe()) return;
+  api('saveQuotation',[QD.enq.enqNo,qItems(),me(),$('qHead').value],function(x){
+    $('qNo').textContent=x.quoteNo; $('qDate').textContent=x.date; QD.saved=true; QD.snap=qSnap(); qShowState('draft');
+    if(PAGE==='enq'||PAGE==='tasks') reload();
+    if(then) then(x);
+  },btn);
+}
+/** A clean copy of the quotation (no input boxes) — used for Print / Save as PDF and for the WhatsApp PDF. */
+function quoteDoc(){
   var box=$('qBox').cloneNode(true);
   box.querySelectorAll('.noprint').forEach(function(n){ n.remove(); });
   var hs=box.querySelector('.qhead'); if(hs) hs.parentNode.replaceChild(document.createTextNode($('qHead').value||'—'),hs);   // Sales Head as plain text
@@ -249,13 +260,63 @@ function printQuote(){
     cell.innerHTML=esc(v('.qp'))+(note?'<div class="qnote-p">'+esc(note)+'</div>':''); tr.querySelector('.qq').parentNode.textContent=v('.qq');
     tr.querySelector('.qg').parentNode.textContent=v('.qg')+'%'; tr.querySelector('.qr').parentNode.textContent=fmt(v('.qr'));
   });
-  $('printArea').innerHTML=''; $('printArea').appendChild(box);
-  var old=document.title; document.title='Quotation '+$('qNo').textContent+' '+QD.enq.customer; window.print(); document.title=old;
+  return box;
 }
+function quoteFileName(){ return ('Quotation '+$('qNo').textContent+' '+QD.enq.customer).replace(/[^A-Za-z0-9 ._-]+/g,' ').replace(/\s+/g,' ').trim(); }
+/** Print / Save as PDF (browser print window). */
+function printQuote(){
+  $('printArea').innerHTML=''; $('printArea').appendChild(quoteDoc());
+  var old=document.title; document.title=quoteFileName(); window.print(); document.title=old;
+}
+/** Loads the PDF maker (html2pdf, in /assets) only the first time it is needed. */
+function loadPdfLib(cb){
+  if(window.html2pdf) return cb();
+  var s=document.createElement('script'); s.src='/assets/html2pdf.bundle.min.js';
+  s.onload=function(){ window.html2pdf?cb():toast('Could not load the PDF maker — use 🖨 Save as PDF','err'); };
+  s.onerror=function(){ toast('Could not load the PDF maker — check the internet and try again','err'); };
+  document.head.appendChild(s);
+}
+/** Makes the quotation PDF and DOWNLOADS it (file name: "Quotation QT097 Customer.pdf"). done(ok) afterwards. */
+function downloadQuotePdf(done){
+  loadPdfLib(function(){
+    var wrap=document.createElement('div');
+    wrap.style.cssText='position:fixed;left:-10000px;top:0;width:760px;background:#fff;padding:10px';
+    wrap.appendChild(quoteDoc()); document.body.appendChild(wrap);
+    var name=quoteFileName()+'.pdf';
+    try{
+      window.html2pdf().set({ margin:[8,8,8,8], filename:name, image:{type:'jpeg',quality:0.96},
+        html2canvas:{scale:2,backgroundColor:'#ffffff'}, jsPDF:{unit:'mm',format:'a4',orientation:'portrait'}, pagebreak:{mode:['css','legacy']} })
+        .from(wrap.firstChild).save()
+        .then(function(){ wrap.remove(); toast('📄 '+name+' saved in Downloads','ok'); if(done) done(true); })
+        .catch(function(){ wrap.remove(); toast('PDF could not be made — use 🖨 Save as PDF','err'); if(done) done(false); });
+    }catch(e){ wrap.remove(); toast('PDF could not be made — use 🖨 Save as PDF','err'); if(done) done(false); }
+  });
+}
+/**
+ * 💬 WhatsApp in the Quotation:
+ *  1. not saved / changed since the last save → saved first (so the PDF has the right QT number)
+ *  2. WhatsApp chat of the customer opens with the message
+ *  3. the quotation PDF is downloaded automatically → attach it in WhatsApp
+ */
 function quoteWa(){
-  if(!QD) return;
+  if(!QD||needMe()) return;
+  var p=waPhone(QD.enq.phone); if(!p) return toast('No WhatsApp number for this customer','err');
+  if(!qItems().length) return toast('Add at least one line to the quotation','err');
+  var w=window.open('about:blank','_blank');            // opened now (on the click) so the browser does not block it
   var msg='Dear '+QD.enq.customer+',\n\nPlease find the attached quotation from *'+(B.settings.company_name||'Megatronics')+', Hubli*.\n\nFor any queries, feel free to call us.\n\nThank you!';
-  if(openWa(QD.enq.phone,msg)){ toast('WhatsApp opened — attach the PDF you saved','ok'); api('logWa',[QD.enq.enqNo,'QUOTE_WA',waPhone(QD.enq.phone),me()],null,null,true); }
+  var sent=false;
+  var go=function(){
+    sent=true;
+    var url='https://wa.me/'+p+'?text='+encodeURIComponent(msg);
+    if(w&&!w.closed) w.location.href=url; else window.open(url,'_blank');
+    api('logWa',[QD.enq.enqNo,'QUOTE_WA',p,me()],null,null,true);
+    downloadQuotePdf();
+  };
+  if(QD.snap!==null&&QD.snap===qSnap()) go();           // already saved, nothing changed
+  else {
+    toast('Saving the quotation first…','info'); qSaveNow($('qWaBtn'),go);
+    setTimeout(function(){ if(!sent&&w&&!w.closed) w.close(); },20000);    // save failed → close the empty window again
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════
