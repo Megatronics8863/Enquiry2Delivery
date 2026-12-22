@@ -33,7 +33,10 @@ const ENQ_STATUSES = ['Enquiry', 'Quotation Sent', 'Ordered', 'Delivered', 'Lost
 /** Not customers to follow up: NO FMS (no Enquiry FMS steps, no Missed Call FMS) while an enquiry has one of these. */
 const NO_FMS = ['Window Shopper', 'Service Call', 'Internal Call'];
 const PURCHASE_STATUSES = ['To order', 'Ordered', 'Reached Store', 'Available at Store'];
-const ORDER_STATUSES = ['Pending', 'In Progress', 'Delivered'];
+const ORDER_STATUSES = ['Pending', 'In Progress', 'Delivered', 'Cancelled'];
+// "finished" orders: not active any more (not in the order lists, Purchase, Dashboard open-order cards)
+const ORDER_DONE = ['Delivered', 'Cancelled'];
+const isDone = (st) => ORDER_DONE.indexOf(st) >= 0;
 const NUMBERS = {
   ENQ: { prefix: 'ENQ', pad: 4, table: 'enquiries', col: 'enq_no' },
   REG: { prefix: 'REG-', pad: 4, table: 'orders', col: 'order_no' },
@@ -675,7 +678,10 @@ function createOrder(ctx, enqNo, type, user) {
     const b = await base(db), sm = await stockMap(db);
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     enqNo = txt(enqNo, 30);
-    if (type !== 'Regular' && type !== 'Package') return fail('Choose Regular or Package.');
+    // "Delivered" = the customer takes the goods now: a Regular order that is Delivered at once
+    const direct = type === 'Delivered';
+    if (direct) type = 'Regular';
+    if (type !== 'Regular' && type !== 'Package') return fail('Choose Regular, Package or Delivered.');
     const e = (await db.query('select * from mgx.enquiries where enq_no=$1 for update', [enqNo])).rows[0];
     if (!e) return fail('Enquiry not found.');
     if (e.status === 'Lost Customer') return fail(enqNo + ' is marked Lost. Change the status first.');
@@ -689,9 +695,11 @@ function createOrder(ctx, enqNo, type, user) {
                     values ($1,$2,$3,$4,$5,$6,$7,$8,$8)`, [orderNo, enqNo, type, e.customer, e.phone, e.place, e.staff, user]);
     let sl = 1;
     for (const it of c.items) {
-      const stock = stockOf(sm, it.product) || 0, inStore = Math.max(0, Math.min(stock, it.qty)), toOrder = Math.max(0, it.qty - inStore);
-      await db.query(`insert into mgx.order_items(order_no, sl, product, qty, amount, in_store, to_order, purchase_status, updated_by)
-                      values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [orderNo, sl++, it.product, it.qty, it.amount, inStore, toOrder, toOrder > 0 ? 'To order' : 'Available at Store', user]);
+      const stock = stockOf(sm, it.product) || 0;
+      // delivered now → everything was given from the store, nothing to order
+      const inStore = direct ? it.qty : Math.max(0, Math.min(stock, it.qty)), toOrder = Math.max(0, it.qty - inStore);
+      await db.query(`insert into mgx.order_items(order_no, sl, product, qty, amount, in_store, to_order, purchase_status, updated_by, checked_at)
+                      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [orderNo, sl++, it.product, it.qty, it.amount, inStore, toOrder, toOrder > 0 ? 'To order' : 'Available at Store', user, direct ? new Date() : null]);
     }
     if (e.status !== 'Ordered' && e.status !== 'Delivered') {
       await db.query("update mgx.enquiries set status='Ordered', updated_at=now(), updated_by=$2 where enq_no=$1", [enqNo, user]);
@@ -701,7 +709,16 @@ function createOrder(ctx, enqNo, type, user) {
     let wa = await E.advance(db, b, ctx, 'ENQ', enqNo, user);
     await E.closeOpen(db, b, 'ENQ', enqNo, user, 'Enquiry ordered (' + orderNo + ')');
     wa = (await E.startFlow(db, b, ctx, flow, orderNo, { enq_no: enqNo, customer: e.customer }, user));
-    await L.log(db, ctx, 'NEW_ORDER', orderNo + ' | ' + type + ' | from ' + enqNo, user);
+    await L.log(db, ctx, 'NEW_ORDER', orderNo + ' | ' + (direct ? 'Delivered at once' : type) + ' | from ' + enqNo, user);
+    if (direct) {
+      const o = (await db.query('select * from mgx.orders where order_no=$1', [orderNo])).rows[0];
+      wa = wa.concat(await markDelivered(db, b, ctx, o, user));
+      await L.log(db, ctx, 'ORDER_UPDATE', orderNo + ' | status = Delivered (at once)', user);
+      // only still-pending tasks need a WhatsApp
+      const ids = (await db.query("select id from mgx.tasks where ref_no=$1 and status='Pending'", [orderNo])).rows.map((r) => Number(r.id));
+      wa = wa.filter((w) => !w || !w.taskId || ids.indexOf(Number(w.taskId)) >= 0);
+      return { success: true, orderNo, delivered: true, message: '✅ ' + orderNo + ' created and marked Delivered. Enter the payment in Accounts.', wa };
+    }
     return { success: true, orderNo, message: type + ' order ' + orderNo + ' created from ' + enqNo + '.', wa };
   });
 }
@@ -715,7 +732,7 @@ function itemOut(r, sm) {
 function getOrders(ctx, type, withDelivered) {
   return cached('orders_' + type + (withDelivered ? '_all' : ''), () => read(async (db) => {
     if (type !== 'Regular' && type !== 'Package') return fail('Unknown order type.');
-    const cond = withDelivered ? '' : " and o.status <> 'Delivered'";
+    const cond = withDelivered ? '' : " and o.status not in ('Delivered','Cancelled')";
     const [b, sm, qO, qI, qT] = await Promise.all([base(db), stockMap(db),
       db.query('select o.* from mgx.orders o where o.order_type=$1' + cond + ' order by o.created_at desc, o.order_no desc', [type]),
       db.query('select i.* from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where o.order_type=$1' + cond + ' and i.active order by i.order_no, i.sl', [type]),
@@ -739,7 +756,7 @@ function updateOrderItem(ctx, itemId, field, value, user) {
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     const it = (await db.query('select i.*, o.order_type, o.status as ostatus from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where i.id=$1 and i.active for update', [parseInt(itemId, 10) || 0])).rows[0];
     if (!it) return fail('Item not found — refresh the page.');
-    if (it.ostatus === 'Delivered') return fail(it.order_no + ' is already Delivered.');
+    if (isDone(it.ostatus)) return fail(it.order_no + ' is already ' + it.ostatus + '.');
     const cols = { inStore: 'in_store', toOrder: 'to_order', purchaseStatus: 'purchase_status', eta: 'stock_eta', stockAtStore: 'stock_at_store' };
     const col = cols[field]; if (!col) return fail('This field can not be changed here.');
     let v;
@@ -789,7 +806,7 @@ function getPurchase() {
     const [b, qI, qP, qV] = await Promise.all([base(db),
       db.query(`select i.id, i.order_no, i.product, i.qty, i.to_order, o.order_type, o.customer, o.order_date, o.staff, o.enq_no
                 from mgx.order_items i join mgx.orders o on o.order_no = i.order_no
-                where i.active and o.status <> 'Delivered' and i.purchase_status = 'To order' and i.to_order > 0
+                where i.active and o.status not in ('Delivered','Cancelled') and i.purchase_status = 'To order' and i.to_order > 0
                 order by o.order_date, o.order_no, i.sl`),
       db.query('select * from mgx.purchase_orders order by created_at desc limit 300'),
       db.query(`select distinct on (lower(vendor)) vendor, address, phone from mgx.purchase_orders order by lower(vendor), created_at desc`)]);
@@ -838,7 +855,7 @@ function createPO(ctx, p, user) {
     for (const id of ids) {
       const r = byId[id];
       if (!r) return fail('An item was removed from its order — refresh the page.');
-      if (r.ostatus === 'Delivered') return fail(r.order_no + ' is already Delivered — refresh the page.');
+      if (isDone(r.ostatus)) return fail(r.order_no + ' is already ' + r.ostatus + ' — refresh the page.');
       if (r.purchase_status !== 'To order') return fail(r.order_no + ' · ' + r.product + ' is already "' + r.purchase_status + '" (maybe in another PO) — refresh the page.');
     }
 
@@ -900,16 +917,55 @@ function markStockChecked(ctx, orderNo, user) {
     return { success: true, message: 'Stock check saved for ' + o.order_no + '.', wa };
   });
 }
-/** Order Status (Pending / In Progress / Delivered) and Customer Delivery Date. */
-function updateOrder(ctx, orderNo, field, value, user) {
+/**
+ * Order is Delivered (same steps from the Status dropdown, Accounts "Mark Delivered" and the
+ * "Delivered" button in Move to Order List):
+ *  status + delivered time + delivery date (if empty), history, DELIVERED event,
+ *  enquiry → Delivered when none of its orders is still open, FMS moves on, After-Delivery (CRM) FMS starts.
+ */
+async function markDelivered(db, b, ctx, o, user) {
+  const flow = o.order_type === 'Regular' ? 'REG' : 'PKG';
+  await L.hist(db, o.order_no, 'status', o.status, 'Delivered', user);
+  await db.query(`update mgx.orders set status='Delivered', delivered_at=now(),
+                  delivery_date=coalesce(delivery_date, (now() at time zone 'Asia/Kolkata')::date),
+                  updated_at=now(), updated_by=$2 where order_no=$1`, [o.order_no, user]);
+  await E.event(db, o.order_no, 'DELIVERED', user);
+  await syncEnqAfterOrder(db, o.enq_no, user);
+  let wa = await E.advance(db, b, ctx, flow, o.order_no, user);
+  wa = wa.concat(await E.startFlow(db, b, ctx, 'CRM', o.order_no, { enq_no: o.enq_no, customer: o.customer }, user));
+  return wa;
+}
+/**
+ * Enquiry status after one of its orders is Delivered / Cancelled / opened again:
+ *  some order still open → Ordered · none open, at least one delivered → Delivered · all cancelled → Lost Customer.
+ * Every change is written in the history.
+ */
+async function syncEnqAfterOrder(db, enqNo, user) {
+  if (!enqNo) return;
+  const e = (await db.query('select status from mgx.enquiries where enq_no=$1 for update', [enqNo])).rows[0];
+  if (!e) return;
+  const c = (await db.query(`select count(*) filter (where status not in ('Delivered','Cancelled'))::int open,
+                             count(*) filter (where status='Delivered')::int del, count(*)::int n from mgx.orders where enq_no=$1`, [enqNo])).rows[0];
+  if (!c.n) return;
+  const want = c.open > 0 ? 'Ordered' : c.del > 0 ? 'Delivered' : 'Lost Customer';
+  if (want === e.status) return;
+  // only statuses that come from orders are changed (an enquiry set to something else by hand is left alone)
+  if (['Ordered', 'Delivered', 'Lost Customer'].indexOf(e.status) < 0 && want !== 'Ordered') return;
+  await db.query('update mgx.enquiries set status=$2, updated_at=now(), updated_by=$3 where enq_no=$1', [enqNo, want, user]);
+  await L.hist(db, enqNo, 'status', e.status, want + ' (from its orders)', user);
+}
+
+/** Order Status (Pending / In Progress / Delivered / Cancelled) and Customer Delivery Date. */
+function updateOrder(ctx, orderNo, field, value, user, reason) {
   return save(async (db) => {
     const b = await base(db);
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     const o = (await db.query('select * from mgx.orders where order_no=$1 for update', [txt(orderNo, 30)])).rows[0];
     if (!o) return fail('Order not found.');
     const flow = o.order_type === 'Regular' ? 'REG' : 'PKG';
-    let wa = [];
+    let wa = [], msg = o.order_no + ' updated.';
     if (field === 'deliveryDate') {
+      if (o.status === 'Cancelled') return fail(o.order_no + ' is Cancelled.');
       const v = txt(value, 20) ? L.toYmd(value) : null;
       if (txt(value, 20) && !v) return fail('Delivery date is not valid.');
       await L.hist(db, o.order_no, 'delivery_date', o.delivery_date || '', v || '', user);
@@ -919,23 +975,49 @@ function updateOrder(ctx, orderNo, field, value, user) {
       if (ORDER_STATUSES.indexOf(v) < 0) return fail('Choose an Order Status from the list.');
       if (o.status === 'Delivered') return fail(o.order_no + ' is already Delivered — it can not be changed back.');
       if (v === o.status) return { success: true, message: 'No change.' };
-      await L.hist(db, o.order_no, 'status', o.status, v, user);
-      await db.query(`update mgx.orders set status=$2, delivered_at=case when $2='Delivered' then now() else delivered_at end,
-                      delivery_date=case when $2='Delivered' and delivery_date is null then (now() at time zone 'Asia/Kolkata')::date else delivery_date end,
-                      updated_at=now(), updated_by=$3 where order_no=$1`, [o.order_no, v, user]);
+      if (v === 'Delivered' && o.status === 'Cancelled') return fail(o.order_no + ' is Cancelled. Set it to Pending first, then Delivered.');
+      if (v === 'Cancelled') {
+        // ── Cancel: reason is required; open FMS steps are closed; nothing is deleted ──
+        const why = txt(reason, 200);
+        if (why.length < 3) return fail('Write the reason for cancelling ' + o.order_no + '.');
+        await L.hist(db, o.order_no, 'status', o.status, 'Cancelled', user);
+        await L.hist(db, o.order_no, 'cancel reason', '', why, user);
+        await db.query("update mgx.orders set status='Cancelled', updated_at=now(), updated_by=$2 where order_no=$1", [o.order_no, user]);
+        await E.event(db, o.order_no, 'CANCELLED', user);
+        await E.closeOpen(db, b, flow, o.order_no, user, 'Order cancelled: ' + why);
+        await syncEnqAfterOrder(db, o.enq_no, user);
+        await L.log(db, ctx, 'ORDER_CANCELLED', o.order_no + ' | ' + why, user);
+        return { success: true, message: '❌ ' + o.order_no + ' cancelled. It is kept under "show delivered / cancelled".', wa: [] };
+      }
+      if (o.status === 'Cancelled') {
+        // ── Cancelled → Pending / In Progress: the order is opened again and its FMS starts again ──
+        await L.hist(db, o.order_no, 'status', 'Cancelled', v + ' (opened again)', user);
+        await db.query('update mgx.orders set status=$2, updated_at=now(), updated_by=$3 where order_no=$1', [o.order_no, v, user]);
+        await E.event(db, o.order_no, 'REOPENED', user);
+        await syncEnqAfterOrder(db, o.enq_no, user);
+        // the step that was open when it was cancelled starts again (a new step, planned from now; the closed one stays in the history)
+        const last = (await db.query("select step_no from mgx.tasks where flow=$1 and ref_no=$2 and status='Closed' and remarks like 'Order cancelled:%' order by id desc limit 1", [flow, o.order_no])).rows[0];
+        const info = { enq_no: o.enq_no, customer: o.customer };
+        if (last && (b.steps[flow] || []).length >= last.step_no) {
+          const t = await E.openTask(db, b, flow, o.order_no, info, last.step_no, L.nowMs());
+          const more = await E.advance(db, b, ctx, flow, o.order_no, user);
+          const still = (await db.query("select * from mgx.tasks where id=$1 and status='Pending'", [t.id])).rows[0];
+          wa = (still ? [E.waFor(b, ctx, still)] : []).concat(more);
+        } else wa = await E.startFlow(db, b, ctx, flow, o.order_no, info, user);   // no step was open (e.g. cancelled before the app's FMS start)
+        await L.log(db, ctx, 'ORDER_REOPENED', o.order_no + ' | Cancelled → ' + v, user);
+        return { success: true, message: '✅ ' + o.order_no + ' is open again (' + v + ').', wa };
+      }
       if (v === 'Delivered') {
-        await E.event(db, o.order_no, 'DELIVERED', user);
-        // enquiry becomes Delivered when all its orders are delivered
-        const open = (await db.query("select count(*) n from mgx.orders where enq_no=$1 and status <> 'Delivered'", [o.enq_no])).rows[0].n;
-        if (o.enq_no && Number(open) === 0) {
-          await db.query("update mgx.enquiries set status='Delivered', updated_at=now(), updated_by=$2 where enq_no=$1 and status <> 'Delivered'", [o.enq_no, user]);
-        }
+        wa = await markDelivered(db, b, ctx, o, user);
+        msg = '✅ ' + o.order_no + ' marked Delivered.';
+      } else {
+        await L.hist(db, o.order_no, 'status', o.status, v, user);
+        await db.query('update mgx.orders set status=$2, updated_at=now(), updated_by=$3 where order_no=$1', [o.order_no, v, user]);
         wa = await E.advance(db, b, ctx, flow, o.order_no, user);
-        wa = wa.concat(await E.startFlow(db, b, ctx, 'CRM', o.order_no, { enq_no: o.enq_no, customer: o.customer }, user));
-      } else wa = await E.advance(db, b, ctx, flow, o.order_no, user);
+      }
     } else return fail('This field can not be changed here.');
     await L.log(db, ctx, 'ORDER_UPDATE', o.order_no + ' | ' + field + ' = ' + txt(value, 30), user);
-    return { success: true, message: o.order_no + ' updated.', wa };
+    return { success: true, message: msg, wa };
   });
 }
 /** Edit Items of an order (add / change / remove lines — removed lines are kept as inactive). */
@@ -945,6 +1027,7 @@ function editOrderItems(ctx, orderNo, p, user) {
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     const o = (await db.query('select * from mgx.orders where order_no=$1 for update', [txt(orderNo, 30)])).rows[0];
     if (!o) return fail('Order not found.');
+    if (o.status === 'Cancelled') return fail(o.order_no + ' is Cancelled — items can not be changed.');
     p = (p && typeof p === 'object') ? p : {};
     const customer = txt(p.customer, 120) || o.customer, phone = p.phone !== undefined ? L.phone10(p.phone) : o.phone, place = txt(p.place, 120);
     if (p.phone !== undefined && txt(p.phone, 20) && !phone) return fail('Phone must be a 10-digit mobile number.');
@@ -980,7 +1063,7 @@ function editOrderItems(ctx, orderNo, p, user) {
     }
     for (const [col, v] of [['customer', customer], ['phone', phone], ['place', place]]) await L.hist(db, o.order_no, col, o[col], v, user);
     await db.query('update mgx.orders set customer=$2, phone=$3, place=$4, updated_at=now(), updated_by=$5 where order_no=$1', [o.order_no, customer, phone, place, user]);
-    const wa = o.status === 'Delivered' ? [] : await E.advance(db, b, ctx, o.order_type === 'Regular' ? 'REG' : 'PKG', o.order_no, user);
+    const wa = isDone(o.status) ? [] : await E.advance(db, b, ctx, o.order_type === 'Regular' ? 'REG' : 'PKG', o.order_no, user);
     await L.log(db, ctx, 'EDIT_ORDER', o.order_no + ' | ' + c.items.length + ' items', user);
     return { success: true, message: o.order_no + ' saved.', wa };
   });
@@ -1015,6 +1098,8 @@ function getAccounts() {
       db.query('select order_no, sum(qty*amount) t from mgx.order_items where active group by order_no'),
       db.query('select * from mgx.payments order by id'),
       db.query("select * from mgx.tasks where status='Pending' and flow in ('REG','PKG')")]);
+    // reason typed when an order was cancelled (latest one)
+    const cr = {}; (await db.query("select ref_no, new_value from mgx.history where field='cancel reason' order by id")).rows.forEach((r) => { cr[r.ref_no] = r.new_value; });
     const orders = qO.rows;
     const tot = {}; qT2.rows.forEach((r) => { tot[r.order_no] = Number(r.t) || 0; });
     const pays = {}; qP.rows.forEach((r) => { (pays[r.order_no] = pays[r.order_no] || []).push(payOut(r)); });
@@ -1023,7 +1108,7 @@ function getAccounts() {
     const rows = orders.map((o) => {
       const p = pays[o.order_no] || [], paid = L.money(p.reduce((t, x) => t + x.amount, 0)), total = L.money(tot[o.order_no] || 0);
       return { orderNo: o.order_no, enqNo: o.enq_no, type: o.order_type, customer: o.customer, phone: o.phone, place: o.place, status: o.status,
-               total, paid, balance: L.money(Math.max(0, total - paid)), payments: p, task: task[o.order_no] || null,
+               total, paid, balance: o.status === 'Cancelled' ? 0 : L.money(Math.max(0, total - paid)), payments: p, cancelReason: o.status === 'Cancelled' ? (cr[o.order_no] || '') : '', task: task[o.order_no] || null,
                // delivered BEFORE the app was in use ("FMS from" date, e.g. old-sheet orders) → not in "Balance due"
                oldDone: o.status === 'Delivered' && !!from && L.toMs(o.created_at) < from };
     });
@@ -1036,6 +1121,7 @@ function addPayment(ctx, orderNo, p, user) {
     const u = L.checkUser(b.staff, user); if (!u.success) return u; user = u.user;
     const o = (await db.query('select * from mgx.orders where order_no=$1 for update', [txt(orderNo, 30)])).rows[0];
     if (!o) return fail('Order not found.');
+    if (o.status === 'Cancelled') return fail(o.order_no + ' is Cancelled — a payment can not be added.');
     p = (p && typeof p === 'object') ? p : {};
     const amt = num(p.amount); if (amt === null || amt <= 0 || amt > 1e9) return fail('Amount must be more than 0.');
     const d = L.toYmd(p.date); if (!d) return fail('Payment date is not valid.');
@@ -1194,10 +1280,10 @@ function getDashboard(ctx, from, to) {
   return read(async (db) => {
     const b = await base(db), r = range(from, to);
     const enq = (await db.query('select status, platform, staff, phone from mgx.enquiries where enq_date between $1 and $2', [r.f, r.t])).rows;
-    const ord = (await db.query('select order_no, order_type, status, staff, delivery_date from mgx.orders where order_date between $1 and $2', [r.f, r.t])).rows;
-    const items = (await db.query("select i.purchase_status ps, i.to_order, i.stock_eta, o.status os from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where i.active and o.status <> 'Delivered'")).rows;
+    const ord = (await db.query("select order_no, order_type, status, staff, delivery_date from mgx.orders where order_date between $1 and $2 and status <> 'Cancelled'", [r.f, r.t])).rows;
+    const items = (await db.query("select i.purchase_status ps, i.to_order, i.stock_eta, o.status os from mgx.order_items i join mgx.orders o on o.order_no=i.order_no where i.active and o.status not in ('Delivered','Cancelled')")).rows;
     const today = L.todayYmd(), week = L.fmtDate(L.nowMs() + 7 * 864e5).split('-').reverse().join('-');
-    const openOrd = (await db.query("select delivery_date from mgx.orders where status <> 'Delivered'")).rows;
+    const openOrd = (await db.query("select delivery_date from mgx.orders where status not in ('Delivered','Cancelled')")).rows;
     const wa = {}; (await db.query("select sent_by, count(*) n from mgx.wa_log where (ts at time zone 'Asia/Kolkata')::date between $1 and $2 group by sent_by", [r.f, r.t])).rows.forEach((x) => { wa[x.sent_by] = Number(x.n); });
     const plat = {}; enq.forEach((e) => { plat[e.platform || '—'] = (plat[e.platform || '—'] || 0) + 1; });
     const staffRows = {};
@@ -1265,9 +1351,9 @@ function getKpiList(ctx, kind, from, to, extra) {
       rows = x.map((c) => [c.phone, c.customer, String(c.n), d(c.last), c.status, c.enq_no]); refs = x.map((c) => c.enq_no);
     } else if (kind === 'orders' || kind === 'sales' || kind === 'deliveryDue') {
       // same rules as the cards: Orders / Sales = order date in the filter; Delivery Due = open orders due within 7 days
-      const where = kind === 'orders' ? 'o.order_date between $1 and $2'
+      const where = kind === 'orders' ? "o.order_date between $1 and $2 and o.status <> 'Cancelled'"
         : kind === 'sales' ? "o.order_date between $1 and $2 and o.status='Delivered'"
-        : "o.status <> 'Delivered' and o.delivery_date is not null and o.delivery_date <= $1";
+        : "o.status not in ('Delivered','Cancelled') and o.delivery_date is not null and o.delivery_date <= $1";
       const p = kind === 'deliveryDue' ? [week] : [r.f, r.t];
       const q = `select o.order_no, o.order_type, o.order_date, o.customer, o.phone, o.staff, o.status, o.delivery_date, o.enq_no,
                  coalesce((select sum(i.qty*i.amount) from mgx.order_items i where i.order_no=o.order_no and i.active),0) total
@@ -1283,7 +1369,7 @@ function getKpiList(ctx, kind, from, to, extra) {
       const p = kind === 'etaOverdue' ? [today] : [];
       const q = `select o.order_no, o.order_type, o.customer, o.enq_no, i.product, i.qty, i.to_order, i.purchase_status, i.stock_eta, i.po_no
                  from mgx.order_items i join mgx.orders o on o.order_no=i.order_no
-                 where i.active and o.status <> 'Delivered' and ${w} order by i.stock_eta nulls last, o.order_no, i.sl`;
+                 where i.active and o.status not in ('Delivered','Cancelled') and ${w} order by i.stock_eta nulls last, o.order_no, i.sl`;
       title = { purchasePending: 'Purchase Pending (to order)', stockOrdered: 'Stock Ordered', reachedStore: 'Reached Store', etaOverdue: 'ETA Overdue' }[kind];
       cols = ['Order No.', 'Type', 'Customer', 'Product', 'Qty', 'To Order', 'Purchase Status', 'Stock ETA', 'PO No.'];
       const x = await take(q, p); total = await cnt(q, p);
@@ -1320,7 +1406,7 @@ function getReport(ctx, from, to) {
     const b = await base(db), r = range(from, to);
     const enqs = (await db.query(`select e.*, coalesce((select string_agg(i.product || ' x' || i.qty, ', ' order by i.sl) from mgx.enquiry_items i where i.enq_no=e.enq_no and i.active),'') items
                                   from mgx.enquiries e where enq_date between $1 and $2 order by created_at`, [r.f, r.t])).rows;
-    const orders = (await db.query('select order_no, order_type from mgx.orders where order_date between $1 and $2', [r.f, r.t])).rows;
+    const orders = (await db.query("select order_no, order_type from mgx.orders where order_date between $1 and $2 and status <> 'Cancelled'", [r.f, r.t])).rows;
     const adv = Number((await db.query('select coalesce(sum(amount),0) s from mgx.payments where pay_date between $1 and $2', [r.f, r.t])).rows[0].s) || 0;
     const del = (await db.query(`select o.order_no, coalesce((select sum(qty*amount) from mgx.order_items i where i.order_no=o.order_no and i.active),0) t
                                  from mgx.orders o where o.status='Delivered' and (o.delivered_at at time zone 'Asia/Kolkata')::date between $1 and $2`, [r.f, r.t])).rows;
@@ -1333,7 +1419,7 @@ function getReport(ctx, from, to) {
     (await db.query("select created_by, count(*) n from mgx.quotations where (created_at at time zone 'Asia/Kolkata')::date between $1 and $2 group by created_by", [r.f, r.t])).rows.forEach((x) => { pf(x.created_by).quot += Number(x.n); });
     const pend = (await db.query(`select o.order_no, o.order_type, o.customer, i.product, i.qty, i.in_store, i.to_order, i.purchase_status, i.stock_eta
                                   from mgx.order_items i join mgx.orders o on o.order_no=i.order_no
-                                  where i.active and o.status <> 'Delivered' and i.purchase_status in ('To order','Ordered') and i.to_order > 0 order by o.order_no, i.sl`)).rows
+                                  where i.active and o.status not in ('Delivered','Cancelled') and i.purchase_status in ('To order','Ordered') and i.to_order > 0 order by o.order_no, i.sl`)).rows
       .map((x) => ({ orderNo: x.order_no, type: x.order_type, customer: x.customer, product: x.product, qty: Number(x.qty), inStore: Number(x.in_store), toOrder: Number(x.to_order), status: x.purchase_status, eta: x.stock_eta ? L.ymdToDmy(x.stock_eta) : '' }));
     const lateTasks = (await db.query("select * from mgx.tasks where status='Pending' and planned < now() order by who, planned")).rows.map((x) => E.taskOut(b, x));
     const doneLate = (await db.query(`select * from mgx.tasks where status in ('Done','Done (auto)') and delay_hrs > 0 and (actual at time zone 'Asia/Kolkata')::date between $1 and $2 order by who, actual`, [r.f, r.t])).rows.map((x) => E.taskOut(b, x));
