@@ -210,7 +210,12 @@ app.post('/logout', (req, res) => {
 });
 
 /** Page assets (styles + screens code). They hold no data; all data needs sign-in. */
-app.use('/assets', express.static(['assets', 'Assets'].map((d) => path.join(PUBLIC, d)).find((d) => fs.existsSync(d)) || path.join(PUBLIC, 'assets'), { index: false, maxAge: '10m' }));
+app.use('/assets', express.static(['assets', 'Assets'].map((d) => path.join(PUBLIC, d)).find((d) => fs.existsSync(d)) || path.join(PUBLIC, 'assets'), {
+  index: false, etag: true, lastModified: true,
+  // "no-cache" = the browser keeps the file but asks the server every time if it changed (tiny 304 answer when not).
+  // So after an update every device gets the new screens at once — never old code with a new page.
+  setHeaders: (res) => res.set('Cache-Control', 'no-cache')
+}));
 
 /**
  * Nodzo INSTANT LINK: POST /hook/nodzo/<secret>  body = one call or a list of calls (JSON).
