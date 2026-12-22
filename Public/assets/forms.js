@@ -362,22 +362,24 @@ var CUR=null;
 function openAccount(orderNo){
   openModal('<div class="muted">Loading '+esc(orderNo)+'…</div>','md');
   api('getOrder',[orderNo],function(r){
-    var o=r.order, paid=r.payments.reduce(function(t,p){ return t+p.amount; },0), bal=Math.max(0,o.total-paid);
+    var o=r.order, paid=r.payments.reduce(function(t,p){ return t+p.amount; },0), can=o.status==='Cancelled', bal=can?0:Math.max(0,o.total-paid);
     CUR={o:o,paid:paid,bal:bal,payments:r.payments};
     openModal('<div class="mh"><h2>'+esc(o.customer)+' <span class="small muted">'+esc(o.phone)+'</span></h2><button class="x" onclick="closeModal()">✕</button></div>'+
-      '<div class="bar"><b>'+esc(o.orderNo)+'</b> · '+esc(o.type)+' · <a class="lnk" onclick="openEnq('+jsq(o.enqNo)+')">'+esc(o.enqNo)+'</a> · <span class="bd '+(o.status==='Delivered'?'ok':'wn')+'">'+esc(o.status)+'</span><span class="sp"></span>'+
-      (o.status!=='Delivered'?'<button class="btn g s" onclick="accDelivered()">✅ Mark Delivered</button>':'')+'<button class="btn l s" onclick="editOrder('+jsq(o.orderNo)+')">📦 Edit Order</button>'+
+      '<div class="bar"><b>'+esc(o.orderNo)+'</b> · '+esc(o.type)+' · <a class="lnk" onclick="openEnq('+jsq(o.enqNo)+')">'+esc(o.enqNo)+'</a> · <span class="bd '+(o.status==='Delivered'?'ok':o.status==='Cancelled'?'bad':'wn')+'">'+esc(o.status)+'</span><span class="sp"></span>'+
+      (o.status!=='Delivered'&&o.status!=='Cancelled'?'<button class="btn g s" onclick="accDelivered()">✅ Mark Delivered</button>':'')+
+      (o.status!=='Cancelled'?'<button class="btn l s" onclick="editOrder('+jsq(o.orderNo)+')">📦 Edit Order</button>':'')+
       '<button class="btn l s" onclick="openEnquiryForm('+jsq(o.enqNo)+')">✏️ Edit Enq</button><button class="btn w s" onclick="billWa()">📲 WA Bill</button>'+(bal>0?'<button class="btn o s" onclick="balWa()">🔔 Balance reminder</button>':'')+
       '<button class="btn l s" onclick="printBill()">🖨 PDF</button></div>'+
       '<div class="kpis"><div class="kpi"><div class="n">'+rs(o.total)+'</div><div class="l">Total Billed</div></div><div class="kpi g"><div class="n">'+rs(paid)+'</div><div class="l">Received</div></div>'+
       '<div class="kpi '+(bal>0?'r':'g')+'"><div class="n">'+rs(bal)+'</div><div class="l">Balance</div></div></div>'+
       '<div class="sec">Items</div><div class="tw"><table><tr><th>#</th><th>Product</th><th>Qty</th><th>Rate</th><th class="r">Amount</th><th>Purchase</th></tr>'+
         o.items.map(function(i,k){ return '<tr><td>'+(k+1)+'</td><td>'+esc(i.product)+'</td><td>'+fmt(i.qty)+'</td><td>'+fmt(i.amount)+'</td><td class="r">'+fmt(i.qty*i.amount)+'</td><td class="small">'+esc(i.purchaseStatus)+'</td></tr>'; }).join('')+'</table></div>'+
-      '<div class="sec">💳 Add Payment</div><div class="fg"><div class="f"><label>Date <span class="req">*</span></label><input type="date" id="pD" value="'+todayYmd()+'"></div>'+
+      (can?'<div class="alert bad">❌ This order is Cancelled — no payment can be added. To use it again, set its Status back to Pending in the Orders list.</div>':'')+
+      '<div class="sec"'+(can?' style="display:none"':'')+'>💳 Add Payment</div><div class="fg"'+(can?' style="display:none"':'')+'><div class="f"><label>Date <span class="req">*</span></label><input type="date" id="pD" value="'+todayYmd()+'"></div>'+
         '<div class="f"><label>Amount (₹) <span class="req">*</span></label><input type="number" id="pA" min="1" step="any" placeholder="'+(bal>0?bal:'')+'"></div>'+
         '<div class="f"><label>Mode <span class="req">*</span></label><select id="pM">'+opts(B.lists.paymentModes,'','— Select —')+'</select></div>'+
         '<div class="f"><label>Remarks</label><input id="pR" maxlength="200" placeholder="Advance / balance / ref no."></div></div>'+
-        '<div class="acts"><button class="btn g" id="pGo">Save Payment</button></div>'+
+        '<div class="acts"'+(can?' style="display:none"':'')+'><button class="btn g" id="pGo">Save Payment</button></div>'+
       '<div class="sec">Payment History</div><div class="tw"><table><tr><th>#</th><th>Date</th><th class="r">Amount</th><th>Mode</th><th>By</th><th>Remarks</th><th>Saved at</th></tr>'+
         (r.payments.map(function(p,k){ return '<tr><td>'+(k+1)+'</td><td>'+esc(p.date)+'</td><td class="r green"><b>'+rs(p.amount)+'</b></td><td>'+esc(p.mode)+'</td><td>'+esc(p.by)+'</td><td>'+esc(p.note)+'</td><td class="small">'+esc(p.at)+'</td></tr>'; }).join('')||'<tr><td colspan="7" class="muted">No payments yet</td></tr>')+'</table></div>'+
       '<div class="sec">✅ FMS — Planned / Actual / Delay</div>'+timelineTable(r.tasks),'md');
