@@ -197,10 +197,13 @@ async function syncCalls(ctx, user, fetchFn, given) {
     const fresh = list.filter((c) => !pre.known.has(c.id) && !ignore.has(c.phone));
     const ignored = list.filter((c) => !pre.known.has(c.id) && ignore.has(c.phone)).length;
     const newest = list.length ? ' — newest call in sheet: ' + L.fmtTs(list[list.length - 1].ms) : '';
+    // calls the app already has, whose details Nodzo filled in later (summary, scores, status) → update them
+    const upd = await updateKnownCalls(ctx, list.filter((c) => pre.known.has(c.id)), counters);
+    const updText = upd ? ', ' + upd + ' calls updated (new summary / status)' + (counters.aiItems ? ', 🤖 ' + counters.aiItems + ' products from call summaries' : '') : '';
     if (!fresh.length) {
-      if (given) return { success: true, message: 'No new calls in this message (already stored or own number).', counters };
+      if (given) return { success: true, message: upd ? upd + ' calls updated (new summary / status).' : 'No new calls in this message (already stored or own number).', counters };
       const started = await ensureFms(ctx, b0(pre), counters);
-      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' calls in sheet, all already in the app' + newest + ')' + skipText(list, ignored) + (started ? ' — Enquiry FMS started for ' + started + ' enquiries' : ''));
+      await note('No new calls (checked ' + L.fmtTs(L.nowMs()) + ', ' + list.length + ' calls in sheet, all already in the app' + newest + ')' + updText + skipText(list, ignored) + (started ? ' — Enquiry FMS started for ' + started + ' enquiries' : ''));
       return { success: true, message: 'No new calls.' + (started ? ' Enquiry FMS started for ' + started + ' enquiries.' : ''), counters };
     }
     // 3) "since": calls before the sheet was first connected are history (counted, no tasks)
@@ -238,7 +241,7 @@ async function syncCalls(ctx, user, fetchFn, given) {
     const msg = counters.calls + ' new calls ' + (given ? 'received by instant link' : 'read') + ' at ' + L.fmtTs(L.nowMs()) + ' — ' + counters.newEnq + ' new enquiries, ' +
                 counters.toExisting + ' calls added to existing enquiries (same phone), ' +
                 counters.tasks + ' missed-call tasks, ' + counters.callbacks + ' called back' + (counters.aiItems ? ', 🤖 ' + counters.aiItems + ' products from call summaries' : '') + (started ? ', Enquiry FMS started for ' + started + ' older enquiries' : '') +
-                newest + skipText(list, ignored);
+                updText + newest + skipText(list, ignored);
     await withTx(async (db) => { await L.setSetting(db, 'nz_last_result', msg, user || 'System'); await L.log(db, ctx, 'NODZO_SYNC', msg, user || 'System'); return { success: true }; }, true);
     return { success: true, message: msg, counters };
   } catch (e) {
@@ -247,6 +250,74 @@ async function syncCalls(ctx, user, fetchFn, given) {
     return { success: false, error: msg };
   } finally {
     running = false;
+  }
+}
+
+/**
+ * Calls already in the app whose details changed in Nodzo (the AI summary, scores, sentiment
+ * and status usually arrive a few minutes after the call).
+ *  • only status / duration / scores / sentiment / summary are updated (the database refuses anything else)
+ *  • a value is never blanked: an empty value from Nodzo keeps what the app has
+ *  • every old value is written to the history first (who: "Nodzo", when: now)
+ *  • a new summary adds its 🤖 products to the open enquiry for staff to check (same rules as new calls)
+ *  • a failure here is only noted; new calls are still saved
+ * Returns how many calls were updated.
+ */
+const UPD_COLS = [['direction', 'direction'], ['duration', 'duration_sec'], ['status', 'call_status'], ['type', 'call_type'],
+                  ['ai', 'ai_score'], ['lead', 'lead_score'], ['sentiment', 'sentiment'], ['summary', 'summary']];
+async function updateKnownCalls(ctx, list, counters) {
+  if (!list.length) return 0;
+  try {
+    const r = await withTx(async (db) => {
+      const have = {};
+      for (let k = 0; k < list.length; k += 2000) {
+        (await db.query(`select call_id, enq_no, phone, call_at, direction, duration_sec, call_status, call_type, ai_score, lead_score, sentiment, summary
+                         from mgx.calls where call_id = any($1::text[])`, [list.slice(k, k + 2000).map((c) => c.id)])).rows.forEach((x) => { have[x.call_id] = x; });
+      }
+      const changed = [];
+      for (const c of list) {
+        const old = have[c.id]; if (!old) continue;
+        const set = {};
+        UPD_COLS.forEach(([f, col]) => {
+          const nv = f === 'duration' ? (Number(c[f]) || 0) : L.txt(c[f], f === 'summary' ? 2000 : 40);
+          const ov = f === 'duration' ? (Number(old[col]) || 0) : String(old[col] || '');
+          if (f === 'duration' ? (nv > 0 && nv !== ov) : (nv !== '' && nv !== ov)) set[col] = { ov, nv };
+        });
+        if (Object.keys(set).length) changed.push({ c, old, set });
+      }
+      if (!changed.length) return { success: true, n: 0, ai: [] };
+      const hist = [];
+      for (const ch of changed) {
+        const cols = Object.keys(ch.set);
+        await db.query(`update mgx.calls set ${cols.map((col, i) => col + '=$' + (i + 2)).join(', ')}, updated_at=now() where call_id=$1`,
+          [ch.c.id].concat(cols.map((col) => ch.set[col].nv)));
+        cols.forEach((col) => hist.push({ ref: ch.old.enq_no || ch.c.id, field: 'call ' + L.fmtTs(L.toMs(ch.old.call_at)) + ' · ' + col,
+                                          ov: String(ch.set[col].ov).slice(0, 500), nv: String(ch.set[col].nv).slice(0, 500) }));
+      }
+      await db.query(`insert into mgx.history(ref_no, field, old_value, new_value, changed_by)
+                      select x.ref, x.field, x.ov, x.nv, 'Nodzo' from jsonb_to_recordset($1::jsonb) as x(ref text, field text, ov text, nv text)`, [JSON.stringify(hist)]);
+      // a summary that is new / changed → 🤖 products for its enquiry
+      const withSum = changed.filter((ch) => ch.set.summary && ch.old.enq_no);
+      if (withSum.length) {
+        let prepared = [];
+        try { prepared = AI.prepare((await db.query('select name from mgx.products where active')).rows); } catch (e) { prepared = []; }
+        if (prepared.length) {
+          const enqs = (await db.query("select enq_no, status, customer from mgx.enquiries where enq_no = any($1::text[])", [withSum.map((ch) => ch.old.enq_no)])).rows;
+          const enqOf = {}, byKey = {};
+          enqs.forEach((e) => { enqOf[e.enq_no] = { enq_no: e.enq_no, status: e.status, customer: e.customer }; });
+          withSum.forEach((ch) => { if (enqOf[ch.old.enq_no]) (byKey[ch.old.enq_no] = byKey[ch.old.enq_no] || []).push({ summary: ch.set.summary.nv, ms: L.toMs(ch.old.call_at) }); });
+          await addAiItems(db, ctx, Object.keys(byKey), byKey, enqOf, prepared, counters);
+        }
+      }
+      await L.log(db, ctx, 'NODZO_CALL_UPDATE', changed.length + ' calls updated: ' + changed.slice(0, 20).map((ch) => ch.c.id + ' (' + Object.keys(ch.set).join(',') + ')').join('; '), 'Nodzo');
+      return { success: true, n: changed.length };
+    }, true);
+    if (!r.success) { console.log('[nodzo] call update failed: ' + r.error); return 0; }
+    counters.updated = r.n;
+    return r.n;
+  } catch (e) {
+    console.log('[nodzo] call update failed: ' + (e && e.message));
+    return 0;
   }
 }
 
