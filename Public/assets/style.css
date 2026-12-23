@@ -24,7 +24,7 @@ a{color:var(--pr2)} b,strong{font-weight:700}
 #drawer hr{border:0;border-top:1px solid var(--bd);margin:6px 0}
 #drawer .cnt{margin-left:auto;background:var(--bad);color:#fff;border-radius:99px;font-size:11px;padding:1px 8px}
 #shade{position:fixed;inset:56px 0 0 0;background:rgba(15,23,42,.35);z-index:58;display:none} #shade.open{display:block}
-main{padding:14px;max-width:1900px;margin:0 auto}
+main{padding:14px;max-width:none;margin:0}   /* full screen width — no empty space on the sides at any zoom */
 
 /* ── Cards, headings, forms ── */
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
