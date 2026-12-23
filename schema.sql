@@ -146,6 +146,8 @@ create table if not exists mgx.calls (
   ai_score text not null default '', lead_score text not null default '', sentiment text not null default '', summary text not null default '',
   enq_no text not null default '', imported_at timestamptz not null default now()
 );
+-- time the call's details were last updated by Nodzo (summary / scores arrive later)
+alter table mgx.calls add column if not exists updated_at timestamptz;
 create index if not exists calls_phone_idx on mgx.calls (phone);
 create index if not exists calls_enq_idx on mgx.calls (enq_no);
 create index if not exists calls_at_idx on mgx.calls (call_at);
@@ -234,11 +236,26 @@ begin
     execute format('drop trigger if exists no_truncate on mgx.%I', t);
     execute format('create trigger no_truncate before truncate on mgx.%I for each statement execute function mgx.block_delete()', t);
   end loop;
-  foreach t in array array['quotations','followups','payments','wa_log','events','setup_history','history','action_log','calls','purchase_orders'] loop
+  foreach t in array array['quotations','followups','payments','wa_log','events','setup_history','history','action_log','purchase_orders'] loop
     execute format('drop trigger if exists no_update on mgx.%I', t);
     execute format('create trigger no_update before update on mgx.%I for each row execute function mgx.block_update()', t);
   end loop;
 end $$;
+
+-- Calls: Nodzo fills the summary / scores / status later, so ONLY those details may be updated.
+-- Who / when / which phone / which enquiry can never be changed. Old values are kept in mgx.history by the app.
+create or replace function mgx.calls_guard() returns trigger language plpgsql as $$
+begin
+  if new.call_id is distinct from old.call_id or new.call_at is distinct from old.call_at or new.phone is distinct from old.phone
+     or new.enq_no is distinct from old.enq_no or new.imported_at is distinct from old.imported_at
+     or new.agent is distinct from old.agent or new.staff is distinct from old.staff or new.customer_name is distinct from old.customer_name then
+    raise exception 'Only the details of a call (status, duration, scores, summary) can be updated.';
+  end if;
+  return new;
+end $$;
+drop trigger if exists no_update on mgx.calls;
+drop trigger if exists calls_guard on mgx.calls;
+create trigger calls_guard before update on mgx.calls for each row execute function mgx.calls_guard();
 
 -- ── Keep Supabase's public API roles out ─────────────────────────────
 do $$
