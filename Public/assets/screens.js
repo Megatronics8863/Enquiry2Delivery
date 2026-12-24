@@ -102,6 +102,8 @@ function fillProducts(list){
     PRODUCTS={}; var h=[];
     r.products.forEach(function(p){ PRODUCTS[String(p.n).toLowerCase()]=p; if(h.length<8000) h.push('<option value="'+esc(p.n)+'">'+(p.s!=null?'Stock: '+p.s:'')+'</option>'); });
     $('prodList').innerHTML=h.join('');
+    // an open New / Edit Enquiry form: its "Stock: …" chips show the new numbers too
+    Array.prototype.forEach.call(document.querySelectorAll('tr input.ip'),function(inp){ var c=inp.closest('tr').querySelector('.is'); if(c) c.innerHTML=stockBadge(inp.value); });
   })({products:list});
 }
 function stockBadge(name,stock){
@@ -663,12 +665,20 @@ setInterval(function(){
  * changed?" (a new Nodzo call, someone else's save). Only if yes, the open list is
  * re-loaded quietly. Same rules as above: visible tab, no window open, nobody typing.
  */
-var LAST_VER=null, VER_BUSY=false;
+var LAST_VER=null, VER_BUSY=false, LAST_SVER=null, STOCK_WAIT=false;
+// stock changed while someone was in a product box → load it as soon as they leave the box
+document.addEventListener('focusout',function(ev){ var t=ev.target; if(STOCK_WAIT&&t&&t.getAttribute&&t.getAttribute('list')==='prodList'){ STOCK_WAIT=false; setTimeout(loadProducts,50); } });
 function verTick(){
   if(!B||document.hidden||VER_BUSY) return;
   VER_BUSY=true;
   quietCheck(function(r){
     VER_BUSY=false;
+    // LIVE STOCK: a stock number changed on the server → fetch the stock list now (not while someone types a product name)
+    if(r.s!==undefined){
+      var sc=LAST_SVER!==null&&r.s!==LAST_SVER, a=document.activeElement, typing=a&&a.getAttribute&&a.getAttribute('list')==='prodList';
+      LAST_SVER=r.s;
+      if(sc){ if(typing) STOCK_WAIT=true; else loadProducts(); }   // typing a product name → fetch the moment the box is left
+    }
     var changed=LAST_VER!==null&&r.v!==LAST_VER; LAST_VER=r.v;
     if(!changed||$('mbg').classList.contains('open')||$('mbg2').classList.contains('open')) return;
     if(editingRow()) { LAST_VER=null; return; }   // someone is changing a row → try again next time
