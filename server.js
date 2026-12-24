@@ -331,18 +331,22 @@ async function syncCallsNow() {
 }
 setInterval(() => { if (DB_READY) syncCallsNow(); }, 60000).unref();
 
-/** IMS stock + quotation templates: read the Google Sheets now and every 10 minutes (only if links are saved in Setup). */
-async function syncStockNow() {
+/** IMS stock (every 2 minutes) + quotation templates (every 10 minutes): read the Google Sheets (only if links are saved in Setup). */
+async function syncStockNow(withTemplates) {
   try {
     const r = await IMS.syncIms({ ip: 'server', device: 'auto' }, 'Auto');
     if (r.success) { bump(); console.log('[ims] ' + r.message); }
     else if (!/not set/.test(r.error || '')) console.log('[ims] ' + r.error);
+    if (withTemplates === false) return;
     const t = await IMS.syncTemplates({ ip: 'server', device: 'auto' }, 'Auto');
     if (t.success) { bump(); console.log('[templates] ' + t.message); }
     else if (!/not set/.test(t.error || '')) console.log('[templates] ' + t.error);
   } catch (e) { console.error('[ims]', e.message); }
 }
-setInterval(() => { if (DB_READY) syncStockNow(); }, 10 * 60000).unref();
+// IMS stock every 2 minutes (near-live; the IMS sheet gets its numbers from the linked sheet by IMPORTRANGE).
+// Templates change rarely → every 10 minutes (every 5th round).
+let stockRound = 0;
+setInterval(() => { if (DB_READY) syncStockNow(stockRound++ % 5 === 0); }, 2 * 60000).unref();
 
 if (require.main === module) {
   const problem = configProblem();
