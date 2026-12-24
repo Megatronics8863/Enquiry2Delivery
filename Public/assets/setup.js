@@ -245,10 +245,21 @@ function setIms(){
     '<div class="f"><label>SKU column</label><input id="imsK" maxlength="2" value="'+esc(s.ims_sku_col)+'"></div></div>'+
     '<p class="small">Last read: <b>'+esc(s.ims_last_result||'never')+'</b></p>'+
     '<div class="acts"><button class="btn l" id="imsR">↻ Refresh stock now</button><button class="btn p" id="imsSave">💾 Save IMS settings</button></div>'+
+    '<div class="sec">⚡ Live stock (stock appears in the app within about a minute)</div>'+
+    '<div class="alert info">Reading the sheet takes a few minutes to show a change. For <b>live stock</b>: press <b>⚡ Make link</b> → <b>📋 Copy</b>, then in the IMS sheet open '+
+    '<b>Extensions → Apps Script</b>, paste the file <b>Stock-to-App.gs</b>, Save, reload the sheet and use <b>📦 Stock to App → 1. Set up</b> to paste this link. '+
+    'The sheet then sends the stock every minute, only when a number changed. The 2-minute read keeps running as a back-up. Keep the link private; “Make new link” stops the old one.</div>'+
+    '<div class="fg"><div class="f full"><label>Live stock link (for the IMS sheet script)</label><input id="imsH" readonly placeholder="(no link yet — press Make link)"></div></div>'+
+    '<div class="acts"><button class="btn l" id="imsHc">📋 Copy</button><button class="btn p" id="imsHm">⚡ Make link</button></div>'+
     '<div class="sec">Add / update products by hand</div><div class="alert info">One per line: <b>Product name | Stock | SKU</b>. You can paste from Excel (columns separated by tabs also work).</div>'+
     '<textarea id="prodTxt" rows="6" placeholder="JBL PRX 815 | 4 | SKU123"></textarea><div class="acts"><button class="btn p" id="prodSave">💾 Save products</button></div>';
   $('imsSave').onclick=function(){ api('saveIms',[PIN,{url:$('imsU').value,nameCol:$('imsN').value,stockCol:$('imsS').value,skuCol:$('imsK').value},me()||'Admin'],function(){ rebootSetup(); },this); };
   $('imsR').onclick=function(){ api('refreshStock',[me()||'Admin'],function(){ loadProducts(); rebootSetup(); },this); };
+  api('getImsHook',[PIN],function(r){ if($('imsH')){ $('imsH').value=r.url||''; $('imsHm').innerHTML=r.url?'⚡ Make new link':'⚡ Make link'; } },null,true);
+  $('imsHm').onclick=function(){ if($('imsH').value&&!confirm('Make a new link? The old link stops working — paste the new one in the IMS sheet (📦 Stock to App → 1. Set up).')) return;
+    api('makeImsHook',[PIN,me()||'Admin'],function(r){ $('imsH').value=r.url; $('imsHm').innerHTML='⚡ Make new link'; },this); };
+  $('imsHc').onclick=function(){ var v=$('imsH').value; if(!v) return toast('Make the link first','err');
+    (navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(function(){ toast('Link copied','ok'); },function(){ $('imsH').select(); toast('Press Ctrl + C to copy','info'); }); };
   $('prodSave').onclick=function(){
     var list=$('prodTxt').value.split('\n').map(function(l){ var p=l.split(/\t|\|/).map(function(x){ return x.trim(); }); return p[0]?{name:p[0],stock:p[1]||0,sku:p[2]||''}:null; }).filter(Boolean);
     if(!list.length) return toast('Type at least one product','err');
