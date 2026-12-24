@@ -6,8 +6,12 @@
  *  • Setup → IMS Stock: paste the sheet link (Share → "Anyone with the
  *    link" → Viewer) and the column letters (default A = SKU,
  *    B = Item Name, D = Closing Stock; row 1 = headings).
- *  • The server reads it every 10 minutes and when someone presses
+ *  • The server reads it every 2 minutes and when someone presses
  *    "↻ Refresh stock". It only READS the sheet — never writes to it.
+ *  • Works with formulas (e.g. IMPORTRANGE from another sheet): a cell that
+ *    shows "Loading…" or an error (#REF!, #N/A …) is NOT read as 0 — that
+ *    product keeps its last good stock. If many cells are not ready, nothing
+ *    is changed at all and the next read tries again.
  *  • Products are never deleted: items missing from the sheet keep
  *    their last stock.
  * ═══════════════════════════════════════════════════════════════════════
@@ -46,16 +50,32 @@ function parseCsv(text) {
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
   return rows;
 }
-/** CSV text → [{name, sku, stock}] */
+/** A cell a formula has not finished: "Loading…", #REF!, #N/A, #VALUE!, #ERROR! … */
+function notReady(v) {
+  const s = String(v == null ? '' : v).trim();
+  return /^loading/i.test(s) || /^#(REF|N\/A|VALUE|ERROR|NAME|DIV\/0|NUM|NULL|SPILL|CALC)\b/i.test(s) || /^#[A-Z\/0!?]+$/.test(s);
+}
+/**
+ * CSV text → [{name, sku, stock}]
+ *  • empty Closing Stock = 0 (as before)
+ *  • a "not ready" name or stock cell → the row is skipped (counted in list.notReady), so it keeps its last stock
+ *  • any other text in Closing Stock (e.g. "abc") → skipped as well, never read as 0
+ */
 function readProducts(text, st) {
   const ni = colIndex(st.ims_name_col, 1), si = colIndex(st.ims_stock_col, 3), ki = colIndex(st.ims_sku_col, 0);
   const out = [], seen = {};
+  let bad = 0, sample = '';
   parseCsv(text).slice(1).forEach((r) => {
-    const name = L.txt(r[ni], 200); if (!name) return;
+    const rawName = r[ni], rawStock = r[si];
+    if (notReady(rawName) || notReady(rawStock)) { bad++; if (!sample) sample = String(notReady(rawStock) ? rawStock : rawName).trim().slice(0, 30); return; }
+    const name = L.txt(rawName, 200); if (!name) return;
     const key = name.toLowerCase(); if (seen[key]) return; seen[key] = 1;
-    const stock = L.num(r[si]);
+    const blank = String(rawStock == null ? '' : rawStock).trim() === '';
+    const stock = L.num(rawStock);
+    if (!blank && stock === null) { bad++; if (!sample) sample = String(rawStock).trim().slice(0, 30); return; }
     out.push({ name, sku: L.txt(r[ki], 60), stock: stock === null ? 0 : Math.round(stock) });
   });
+  out.notReady = bad; out.sample = sample;
   return out;
 }
 
@@ -149,6 +169,14 @@ async function syncIms(ctx, user, fetchFn) {
       return { success: false, error: msg };
     }
     const list = readProducts(text, st.st);
+    const bad = list.notReady || 0;
+    // the linked sheet is still loading / not connected → change NOTHING, keep the last good stock, try again next read
+    if (bad && (!list.length || bad >= Math.max(5, Math.ceil((list.length + bad) * 0.2)))) {
+      const msg = 'IMS not read at ' + L.fmtTs(L.nowMs()) + ': ' + bad + ' rows show "' + list.sample + '" (sheet formulas still loading / IMPORTRANGE not allowed). ' +
+                  'Last good stock is kept — will try again in 2 minutes.';
+      await withTx(async (db) => { await L.setSetting(db, 'ims_last_result', msg, 'System'); await L.log(db, ctx, 'IMS_NOT_READY', msg, user || 'System'); return { success: true }; }, true);
+      return { success: false, error: msg };
+    }
     if (!list.length) return { success: false, error: 'No products found in the IMS sheet — check the column letters in Setup.' };
     return await withTx(async (db) => {
       for (let i = 0; i < list.length; i += 500) {
@@ -159,11 +187,12 @@ async function syncIms(ctx, user, fetchFn) {
                         on conflict (name_key) do update set name=excluded.name, sku=excluded.sku, stock=excluded.stock,
                           source='ims', active=true, updated_at=now()`, [JSON.stringify(part)]);
       }
-      const msg = list.length + ' products read from IMS at ' + L.fmtTs(L.nowMs());
+      const msg = list.length + ' products read from IMS at ' + L.fmtTs(L.nowMs()) +
+                  (bad ? ' (' + bad + ' rows not ready — e.g. "' + list.sample + '" — they keep their last stock)' : '');
       await L.setSetting(db, 'ims_last_sync', L.fmtTs(L.nowMs()), user || 'System');
       await L.setSetting(db, 'ims_last_result', msg, user || 'System');
       await L.log(db, ctx, 'IMS_SYNC', msg, user || 'System');
-      return { success: true, message: 'Stock refreshed: ' + list.length + ' products.' };
+      return { success: true, message: 'Stock refreshed: ' + list.length + ' products.' + (bad ? ' ' + bad + ' rows were not ready and kept their last stock.' : '') };
     }, true);
   } catch (e) {
     return { success: false, error: 'Stock refresh failed: ' + String(e.message || e).slice(0, 200) };
@@ -172,4 +201,4 @@ async function syncIms(ctx, user, fetchFn) {
   }
 }
 
-module.exports = { csvUrl, colIndex, parseCsv, fetchSheet, readProducts, syncIms, readTemplates, syncTemplates };
+module.exports = { csvUrl, colIndex, parseCsv, fetchSheet, readProducts, notReady, syncIms, readTemplates, syncTemplates };
