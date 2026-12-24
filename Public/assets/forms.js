@@ -47,6 +47,7 @@ function readItems(){
 }
 /** enqNo = null → New Enquiry; otherwise Edit Enquiry. */
 function openEnquiryForm(enqNo,data){
+  if(!data) loadProducts();                          // fresh stock numbers for the product list each time the form opens
   if(enqNo&&!data){ api('getEnquiry',[enqNo],function(r){ openEnquiryForm(enqNo,{e:r.enq,items:r.items}); },null,true); return; }
   var e=(data&&data.e)||{}, L=B.lists, staff=staffNames(), mine=me();
   openModal('<div class="mh"><h2>'+(enqNo?'✏️ Edit Enquiry '+esc(enqNo):'📋 New Enquiry')+'</h2><button class="x" onclick="closeModal()">✕</button></div>'+
