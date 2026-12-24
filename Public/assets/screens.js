@@ -85,6 +85,18 @@ function loadProducts(){
   var cp=lsGet('prod'); if(cp&&!Object.keys(PRODUCTS).length) fillProducts(cp);
   api('getProducts',[],function(r){ lsSet('prod',r.products); fillProducts(r.products); },null,true);
 }
+/**
+ * LIVE STOCK: the server reads the IMS sheet every 2 minutes. The browser fetches the
+ * stock list again every minute (and each time New Enquiry / Edit Enquiry opens), so
+ * "Stock: …" in the product list is never older than about 3 minutes.
+ * Skipped while the tab is hidden or someone is typing a product name (the list is not
+ * swapped under their fingers). A failed fetch is quiet — the last list stays.
+ */
+setInterval(function(){
+  if(!B||document.hidden) return;
+  var a=document.activeElement; if(a&&a.getAttribute&&a.getAttribute('list')==='prodList') return;
+  loadProducts();
+},60000);
 function fillProducts(list){
   (function(r){
     PRODUCTS={}; var h=[];
