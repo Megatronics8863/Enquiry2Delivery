@@ -28,7 +28,7 @@ const express = require('express');
 const zlib = require('zlib');
 const { migrate, query } = require('./db');
 const L = require('./lib');
-const { API, seed, bump } = require('./app');
+const { API, seed, bump, stockChanged } = require('./app');
 const IMS = require('./ims');
 const CALLS = require('./calls');
 
@@ -245,6 +245,30 @@ app.post('/hook/nodzo/:token', express.json({ limit: '1mb' }), express.urlencode
   }
 });
 
+/**
+ * IMS LIVE LINK: POST /hook/ims/<secret>  body {rows:[[headings…],[row 2…],…]} from the
+ * "Stock-to-App" script in the IMS Google Sheet (sent every minute when stock changed).
+ * Same protection as the Nodzo link: long secret, 60 messages / minute, nothing is deleted.
+ */
+app.post('/hook/ims/:token', express.json({ limit: '5mb' }), async (req, res) => {
+  try {
+    const ip = String(req.ip || '?'), now = Date.now(), h = HOOK_HITS.get('ims|' + ip) || { n: 0, t: now };
+    if (now - h.t > 60000) { h.n = 0; h.t = now; }
+    h.n++; HOOK_HITS.set('ims|' + ip, h);
+    if (h.n > 60) return res.status(429).json({ success: false, error: 'Too many messages — slow down.' });
+    if (!DB_READY) return res.status(503).json({ success: false, error: 'Starting up — send again in a minute.' });
+    const st = (await query("select value from mgx.settings where key='ims_hook_token'")).rows[0];
+    const want = Buffer.from(String((st && st.value) || '')), got = Buffer.from(String(req.params.token || ''));
+    if (!want.length || want.length !== got.length || !crypto.timingSafeEqual(want, got)) return res.status(403).json({ success: false, error: 'Wrong link.' });
+    const r = await IMS.pushIms({ ip: ip.slice(0, 60), device: 'IMS sheet (live)' }, req.body);
+    if (r.success && r.changed) stockChanged();
+    res.status(r.success ? 200 : (/not ready|not read/i.test(r.error || '') ? 409 : 400)).json({ success: !!r.success, changed: r.changed || 0, message: r.message || r.error });
+  } catch (e) {
+    console.error('[ims hook]', e.message);
+    res.status(500).json({ success: false, error: 'Could not save the stock — please send again.' });
+  }
+});
+
 /** The app page. */
 app.get('/', async (req, res) => {
   const problem = configProblem();
@@ -335,7 +359,7 @@ setInterval(() => { if (DB_READY) syncCallsNow(); }, 60000).unref();
 async function syncStockNow(withTemplates) {
   try {
     const r = await IMS.syncIms({ ip: 'server', device: 'auto' }, 'Auto');
-    if (r.success) { bump(); console.log('[ims] ' + r.message); }
+    if (r.success && r.changed) { stockChanged(); console.log('[ims] ' + r.message); }   // screens refresh only when stock changed
     else if (!/not set/.test(r.error || '')) console.log('[ims] ' + r.error);
     if (withTemplates === false) return;
     const t = await IMS.syncTemplates({ ip: 'server', device: 'auto' }, 'Auto');
