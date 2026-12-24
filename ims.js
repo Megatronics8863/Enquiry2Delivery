@@ -8,6 +8,8 @@
  *    B = Item Name, D = Closing Stock; row 1 = headings).
  *  • The server reads it every 2 minutes and when someone presses
  *    "↻ Refresh stock". It only READS the sheet — never writes to it.
+ *  • LIVE: the "Stock-to-App" script in the IMS sheet sends the stock to
+ *    /hook/ims/<secret> every minute (only when something changed) — pushIms().
  *  • Works with formulas (e.g. IMPORTRANGE from another sheet): a cell that
  *    shows "Loading…" or an error (#REF!, #N/A …) is NOT read as 0 — that
  *    product keeps its last good stock. If many cells are not ready, nothing
@@ -61,11 +63,14 @@ function notReady(v) {
  *  • a "not ready" name or stock cell → the row is skipped (counted in list.notReady), so it keeps its last stock
  *  • any other text in Closing Stock (e.g. "abc") → skipped as well, never read as 0
  */
-function readProducts(text, st) {
+function readProducts(text, st) { return readRows(parseCsv(text), st); }
+/** Same, from a grid of cells (row 1 = headings) — used by the live push from the sheet script. */
+function readRows(grid, st) {
   const ni = colIndex(st.ims_name_col, 1), si = colIndex(st.ims_stock_col, 3), ki = colIndex(st.ims_sku_col, 0);
   const out = [], seen = {};
   let bad = 0, sample = '';
-  parseCsv(text).slice(1).forEach((r) => {
+  grid.slice(1).forEach((r) => {
+    if (!Array.isArray(r)) return;
     const rawName = r[ni], rawStock = r[si];
     if (notReady(rawName) || notReady(rawStock)) { bad++; if (!sample) sample = String(notReady(rawStock) ? rawStock : rawName).trim().slice(0, 30); return; }
     const name = L.txt(rawName, 200); if (!name) return;
@@ -168,7 +173,21 @@ async function syncIms(ctx, user, fetchFn) {
       await withTx(async (db) => { await L.setSetting(db, 'ims_last_result', msg, 'System'); return { success: true }; }, true);
       return { success: false, error: msg };
     }
-    const list = readProducts(text, st.st);
+    return await applyList(ctx, user, readProducts(text, st.st), 'sheet read');
+  } catch (e) {
+    return { success: false, error: 'Stock refresh failed: ' + String(e.message || e).slice(0, 200) };
+  } finally {
+    running = false;
+  }
+}
+
+/**
+ * Save a product list (from the sheet read or the live push). Never deletes.
+ * Returns {success, message, changed} — changed = how many products got a new stock / name / SKU,
+ * so screens are refreshed only when something really changed.
+ */
+async function applyList(ctx, user, list, via) {
+  {
     const bad = list.notReady || 0;
     // the linked sheet is still loading / not connected → change NOTHING, keep the last good stock, try again next read
     if (bad && (!list.length || bad >= Math.max(5, Math.ceil((list.length + bad) * 0.2)))) {
@@ -179,26 +198,52 @@ async function syncIms(ctx, user, fetchFn) {
     }
     if (!list.length) return { success: false, error: 'No products found in the IMS sheet — check the column letters in Setup.' };
     return await withTx(async (db) => {
-      for (let i = 0; i < list.length; i += 500) {
-        const part = list.slice(i, i + 500);
+      // what changes (stock / name / SKU / switched on again) — compared with what is saved now
+      const now = {};
+      (await db.query('select name_key, name, sku, stock, active, source from mgx.products where name_key = any($1::text[])', [list.map((x) => x.name.toLowerCase())]))
+        .rows.forEach((r) => { now[r.name_key] = r; });
+      const diff = list.filter((x) => { const o = now[x.name.toLowerCase()]; return !o || Number(o.stock) !== x.stock || o.name !== x.name || (o.sku || '') !== x.sku || !o.active || o.source !== 'ims'; });
+      const changed = diff.length;
+      for (let i = 0; i < diff.length; i += 500) {
+        const part = diff.slice(i, i + 500);
         await db.query(`insert into mgx.products(name_key, name, sku, stock, source, active, updated_at)
                         select lower(x.name), x.name, x.sku, x.stock, 'ims', true, now()
                         from jsonb_to_recordset($1::jsonb) as x(name text, sku text, stock numeric)
                         on conflict (name_key) do update set name=excluded.name, sku=excluded.sku, stock=excluded.stock,
                           source='ims', active=true, updated_at=now()`, [JSON.stringify(part)]);
       }
-      const msg = list.length + ' products read from IMS at ' + L.fmtTs(L.nowMs()) +
+      const msg = list.length + ' products read from IMS (' + via + ') at ' + L.fmtTs(L.nowMs()) + ' — ' + (changed ? changed + ' changed' : 'no change') +
                   (bad ? ' (' + bad + ' rows not ready — e.g. "' + list.sample + '" — they keep their last stock)' : '');
       await L.setSetting(db, 'ims_last_sync', L.fmtTs(L.nowMs()), user || 'System');
       await L.setSetting(db, 'ims_last_result', msg, user || 'System');
-      await L.log(db, ctx, 'IMS_SYNC', msg, user || 'System');
-      return { success: true, message: 'Stock refreshed: ' + list.length + ' products.' + (bad ? ' ' + bad + ' rows were not ready and kept their last stock.' : '') };
+      // the action history gets a line only when stock changed (not every 2 minutes)
+      if (changed) await L.log(db, ctx, 'IMS_SYNC', msg + ': ' + diff.slice(0, 15).map((x) => x.name + ' = ' + x.stock).join(', ') + (changed > 15 ? ' …' : ''), user || 'System');
+      return { success: true, changed, message: 'Stock refreshed: ' + list.length + ' products, ' + changed + ' changed.' + (bad ? ' ' + bad + ' rows were not ready and kept their last stock.' : '') };
     }, true);
+  }
+}
+
+/**
+ * LIVE push from the IMS sheet script: body {rows:[[…row 1 headings…],[…],…]} (cells as shown in the sheet).
+ * Same checks and column letters as the sheet read. Waits (max ~30 s) if a sheet read is running, so a push is never dropped.
+ */
+async function pushIms(ctx, body) {
+  const grid = body && Array.isArray(body.rows) ? body.rows : null;
+  if (!grid || grid.length < 2) return { success: false, error: 'No stock rows in the message.' };
+  if (grid.length > 20001) return { success: false, error: 'Too many rows (max 20000).' };
+  const clean = grid.map((r) => (Array.isArray(r) ? r.slice(0, 60).map((v) => (v == null ? '' : String(v).slice(0, 300))) : []));
+  for (let i = 0; i < 60 && running; i++) await new Promise((r) => setTimeout(r, 500));
+  if (running) return { success: false, error: 'Busy reading stock — send again.' };
+  running = true;
+  try {
+    const st = await withTx(async (db) => ({ success: true, st: await L.settings(db) }), false);
+    if (!st.success) return st;
+    return await applyList(ctx, 'Stock-to-App (live)', readRows(clean, st.st), 'live');
   } catch (e) {
-    return { success: false, error: 'Stock refresh failed: ' + String(e.message || e).slice(0, 200) };
+    return { success: false, error: 'Stock push failed: ' + String(e.message || e).slice(0, 200) };
   } finally {
     running = false;
   }
 }
 
-module.exports = { csvUrl, colIndex, parseCsv, fetchSheet, readProducts, notReady, syncIms, readTemplates, syncTemplates };
+module.exports = { csvUrl, colIndex, parseCsv, fetchSheet, readProducts, readRows, notReady, syncIms, pushIms, readTemplates, syncTemplates };
