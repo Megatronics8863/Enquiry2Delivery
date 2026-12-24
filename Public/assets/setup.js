@@ -239,7 +239,7 @@ function setNodzo(){
 function setIms(){
   var s=B.settings;
   $('sBody').innerHTML='<div class="sec" style="margin-top:0">IMS Google Sheet (stock)</div>'+
-    '<div class="alert info">In Google Sheets: <b>Share → General access → Anyone with the link → Viewer</b>, then paste the link of the stock tab here. The app only reads it (every 10 minutes and when you press Refresh) — it never changes your sheet.</div>'+
+    '<div class="alert info">In Google Sheets: <b>Share → General access → Anyone with the link → Viewer</b>, then paste the link of the stock tab here. The app only reads it (every 2 minutes and when you press Refresh). Formulas such as IMPORTRANGE are fine: while they show “Loading…” or #REF!, the last good stock is kept — it never changes your sheet.</div>'+
     '<div class="fg"><div class="f full"><label>IMS sheet link</label><input id="imsU" value="'+esc(s.ims_url)+'" placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"></div>'+
     '<div class="f"><label>Item Name column</label><input id="imsN" maxlength="2" value="'+esc(s.ims_name_col)+'"></div><div class="f"><label>Closing Stock column</label><input id="imsS" maxlength="2" value="'+esc(s.ims_stock_col)+'"></div>'+
     '<div class="f"><label>SKU column</label><input id="imsK" maxlength="2" value="'+esc(s.ims_sku_col)+'"></div></div>'+
