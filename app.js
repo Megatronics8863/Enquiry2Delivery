@@ -54,6 +54,9 @@ let CACHE = {}, BASE = null, STOCK = null;
 let VER = Date.now();
 const bump = () => { CACHE = {}; VER++; };
 const clearSetup = () => { BASE = null; STOCK = null; CACHE = {}; VER++; };
+// SVER changes only when a stock number really changed → open screens fetch the new stock within ~3 s
+let SVER = Date.now();
+const stockChanged = () => { STOCK = null; CACHE = {}; SVER++; };
 async function cached(name, fn) {
   const c = CACHE[name];
   if (c && c.until > L.nowMs()) return c.res;
@@ -134,7 +137,7 @@ function getBoot(ctx) {
   return read(async (db) => {
     const [b, tplRows] = await Promise.all([base(db),
       db.query("select id, name, items, source from mgx.quote_templates where active order by case when source='sheet' then 0 else 1 end, id")]);
-    const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash' && k !== 'nz_hook_token' && k !== 'enq_pass_hash') pub[k] = b.st[k]; });
+    const pub = {}; Object.keys(b.st).forEach((k) => { if (k !== 'admin_pin_hash' && k !== 'nz_hook_token' && k !== 'ims_hook_token' && k !== 'enq_pass_hash') pub[k] = b.st[k]; });
     const triggers = {};
     Object.keys(E.FLOWS).forEach((f) => { triggers[f] = Object.keys(E.trigSet(f)).map((k) => ({ key: k, label: E.trigSet(f)[k].label })); });
     const templates = tplRows.rows.map((r) => ({ id: Number(r.id), name: r.name, items: r.items, source: r.source }));
@@ -159,7 +162,7 @@ function getProducts() {
   }));
 }
 function refreshStock(ctx, user) {
-  return IMS.syncIms(ctx, txt(user, 60)).then((r) => { clearSetup(); return r; });
+  return IMS.syncIms(ctx, txt(user, 60)).then((r) => { clearSetup(); if (r && r.changed) stockChanged(); return r; });
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1730,6 +1733,23 @@ function makeNodzoHook(ctx, pin, user) {
     return { success: true, url: (ctx.appUrl || '') + '/hook/nodzo/' + token, message: 'Instant link made. Copy it into Nodzo (webhook) / Zapier / the sheet script.' };
   });
 }
+/** IMS live link: the Stock-to-App script in the IMS sheet sends stock here. Admin PIN. */
+function makeImsHook(ctx, pin, user) {
+  return saveSetup(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    const token = require('crypto').randomBytes(24).toString('hex');
+    await L.setSetting(db, 'ims_hook_token', token, user);
+    await L.log(db, ctx, 'IMS_HOOK', 'new live stock link made (old link stops working)', user);
+    return { success: true, url: (ctx.appUrl || '') + '/hook/ims/' + token, message: 'Live stock link made. Paste it in the IMS sheet: 📦 Stock to App → 1. Set up.' };
+  });
+}
+function getImsHook(ctx, pin) {
+  return withRead(async (db) => {
+    const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
+    const t = (await L.settings(db)).ims_hook_token;
+    return { success: true, url: t ? (ctx.appUrl || '') + '/hook/ims/' + t : '' };
+  });
+}
 function getNodzoHook(ctx, pin) {
   return withRead(async (db) => {
     const c = await L.checkPin(db, pin, ctx); if (!c.success) return c;
@@ -1911,10 +1931,10 @@ const API = {
   saveTplSheet, refreshTemplates: (ctx, user) => refreshTemplates(ctx, user),
   saveNodzo, refreshCalls: (ctx, user) => refreshCalls(ctx, user),
   saveImportLinks, importPreview, importRun,
-  makeNodzoHook, getNodzoHook,
+  makeNodzoHook, getNodzoHook, makeImsHook, getImsHook,
   refreshData: () => { bump(); return Promise.resolve({ success: true }); },
   // tiny "has anything changed?" check — no database, answers in a few ms
-  listVersion: () => Promise.resolve({ success: true, v: VER })
+  listVersion: () => Promise.resolve({ success: true, v: VER, s: SVER })
 };
 
-module.exports = { API, seed, bump: clearSetup };
+module.exports = { API, seed, bump: clearSetup, stockChanged };
